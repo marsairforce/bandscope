@@ -11,6 +11,7 @@
 		type ShortwaveBand
 	} from '../../lib/api';
 	import { explorerUrl, tuneUrl } from '../../lib/deeplink';
+	import { modeChips, modeUrl } from '../../lib/links';
 
 	let bands = $state<ShortwaveBand[]>([]);
 	let notable = $state<NotableFrequency[]>([]);
@@ -112,7 +113,11 @@
 			<div class="notable-main">
 				<div class="notable-meta mono">
 					<span class="notable-freq">{fmtNotable(n.freq_hz)}</span>
-					<span class="muted">· {n.mode} ·</span>
+					<span class="muted">·
+						{#each modeChips(n.mode) as chip}
+							{#if chip.slug}<a href={modeUrl(chip.slug)} title="About {chip.label}">{chip.label}</a>{:else}{chip.label}{/if}
+						{/each}
+						·</span>
 					<span style="color:{notableCategoryColor(n.category)}">
 						{notableCategoryLabel(n.category)}
 					</span>
