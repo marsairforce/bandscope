@@ -3,40 +3,57 @@
 	import {
 		GLOSSARY_CATEGORIES,
 		NOTABLE_CATEGORIES,
+		REFERENCE_CATEGORIES,
 		clearHome,
+		createCode,
 		createGlossary,
+		createReference,
 		createNotable,
 		createRepeater,
+		deleteCode,
 		deleteGlossary,
+		deleteReference,
 		deleteNotable,
 		deleteRepeater,
+		fetchCodes,
 		fetchCollections,
 		fetchGlossary,
 		fetchHome,
 		fetchNotable,
+		fetchReferences,
 		fetchRepeaters,
 		glossaryCategoryLabel,
 		notableCategoryLabel,
+		restoreCode,
 		restoreGlossary,
+		restoreReference,
 		restoreNotable,
 		restoreRepeater,
 		setHome,
 		settingsExport,
 		settingsReload,
 		settingsReset,
+		updateCode,
 		updateGlossary,
+		updateReference,
 		updateNotable,
 		updateRepeater,
+		type CodeEntry,
+		type CodeInput,
+		type CodeKind,
 		type CollectionDiff,
 		type CollectionStatus,
 		type GlossaryCategory,
 		type GlossaryInput,
+		type ExternalReference,
 		type GlossaryTerm,
 		type HomeLocation,
 		type NotableCategory,
 		type NotableFrequency,
 		type NotableInput,
 		type Repeater,
+		type ReferenceCategory,
+		type ReferenceInput,
 		type RepeaterInput
 	} from '../../lib/api';
 
@@ -44,6 +61,14 @@
 	let notable = $state<NotableFrequency[]>([]);
 	let repeaters = $state<Repeater[]>([]);
 	let glossary = $state<GlossaryTerm[]>([]);
+	let codes = $state<CodeEntry[]>([]);
+	let codeKindFilter = $state('all');
+	let codeSearch = $state('');
+	let editingCode = $state<string | null>(null);
+	let codeForm = $state<CodeInput>(blankCodeForm());
+	let references = $state<ExternalReference[]>([]);
+	let editingReference = $state<string | null>(null);
+	let referenceForm = $state<ReferenceInput>(blankReferenceForm());
 	let editingTerm = $state<string | null>(null);
 	let termForm = $state<GlossaryInput>(blankTermForm());
 	let home = $state<HomeLocation | null>(null);
@@ -94,16 +119,34 @@
 		};
 	}
 
+	function blankCodeForm(): CodeInput {
+		return { slug: '', kind: 'qcode' as CodeKind, code: '', meaning: '', detail: '', sort_order: 900 };
+	}
+
+	function blankReferenceForm(): ReferenceInput {
+		return {
+			slug: '',
+			title: '',
+			publisher: '',
+			url: '',
+			authority: '',
+			last_checked: new Date().toISOString().slice(0, 10),
+			category: 'software' as ReferenceCategory
+		};
+	}
+
 	function blankTermForm(): GlossaryInput {
 		return { slug: '', term: '', category: 'radio-basics' as GlossaryCategory, definition: '', see_also: '' };
 	}
 
 	async function refresh() {
-		[collections, notable, repeaters, glossary, home] = await Promise.all([
+		[collections, notable, repeaters, glossary, codes, references, home] = await Promise.all([
 			fetchCollections(),
 			fetchNotable(true),
 			fetchRepeaters(true),
 			fetchGlossary(true),
+			fetchCodes(true),
+			fetchReferences(true),
 			fetchHome()
 		]);
 		if (home) {
@@ -190,6 +233,75 @@
 		await run(async () => {
 			await deleteGlossary(t.slug);
 			return `Deleted ${t.term}.`;
+		});
+	}
+
+	function startEditCode(c: CodeEntry) {
+		editingCode = c.slug;
+		codeForm = { slug: c.slug, kind: c.kind, code: c.code, meaning: c.meaning, detail: c.detail, sort_order: c.sort_order };
+	}
+
+	async function saveCode() {
+		await run(async () => {
+			if (editingCode === 'new') {
+				const created = await createCode(codeForm);
+				editingCode = null;
+				return `Added code ${created.code} to the user layer. Export the overlay to persist it to a file.`;
+			}
+			const updated = await updateCode(editingCode!, codeForm);
+			editingCode = null;
+			return `Saved ${updated.code} (copy-on-write: seed row untouched).`;
+		});
+	}
+
+	async function removeCode(c: CodeEntry) {
+		if (!confirm(`Delete code ${c.code} (${c.kind})? Seed rows are tombstoned and can be restored.`)) return;
+		await run(async () => {
+			await deleteCode(c.slug);
+			return `Deleted ${c.code}.`;
+		});
+	}
+
+	const visibleCodes = $derived(
+		codes.filter((c) => {
+			if (codeKindFilter !== 'all' && c.kind !== codeKindFilter) return false;
+			const needle = codeSearch.trim().toLowerCase();
+			if (!needle) return true;
+			return [c.code, c.meaning, c.detail].join(' ').toLowerCase().includes(needle);
+		})
+	);
+
+	function startEditReference(r: ExternalReference) {
+		editingReference = r.slug;
+		referenceForm = {
+			slug: r.slug,
+			title: r.title,
+			publisher: r.publisher,
+			url: r.url,
+			authority: r.authority,
+			last_checked: r.last_checked,
+			category: r.category
+		};
+	}
+
+	async function saveReference() {
+		await run(async () => {
+			if (editingReference === 'new') {
+				const created = await createReference(referenceForm);
+				editingReference = null;
+				return `Added link "${created.title}" to the user layer. Export the overlay to persist it to a file.`;
+			}
+			const updated = await updateReference(editingReference!, referenceForm);
+			editingReference = null;
+			return `Saved "${updated.title}" (copy-on-write: seed row untouched).`;
+		});
+	}
+
+	async function removeReference(r: ExternalReference) {
+		if (!confirm(`Delete link "${r.title}"? Seed rows are tombstoned and can be restored.`)) return;
+		await run(async () => {
+			await deleteReference(r.slug);
+			return `Deleted ${r.title}.`;
 		});
 	}
 
@@ -720,6 +832,125 @@
 		</tbody>
 	</table>
 	{#if repeaters.length === 0}<p class="muted small">No repeaters yet — import or fetch some, or add one above.</p>{/if}
+</section>
+
+<section class="panel">
+	<div class="head">
+		<h2>Codes</h2>
+		<button class="primary" disabled={busy} onclick={() => { editingCode = 'new'; codeForm = blankCodeForm(); }}>Add code</button>
+	</div>
+	<p class="muted small">
+		Phonetic alphabet, Morse, Q codes, numeric sign-offs and ten-codes shown on the
+		<a href="/codes">Codes page</a>. Editing a seed row is copy-on-write into the user layer.
+	</p>
+	<div class="head">
+		<input type="search" placeholder="Search codes…" bind:value={codeSearch} />
+		<select bind:value={codeKindFilter}>
+			<option value="all">All kinds</option>
+			<option value="phonetic">Phonetic</option>
+			<option value="morse">Morse</option>
+			<option value="qcode">Q codes</option>
+			<option value="numeric">Numeric</option>
+			<option value="tencode">10 codes</option>
+		</select>
+		<span class="muted small">{visibleCodes.length} of {codes.length}</span>
+	</div>
+	{#if editingCode}
+		<form class="edit-form" onsubmit={(e) => { e.preventDefault(); saveCode(); }}>
+			<label>Kind
+				<select bind:value={codeForm.kind}>
+					<option value="phonetic">Phonetic</option>
+					<option value="morse">Morse</option>
+					<option value="qcode">Q code</option>
+					<option value="numeric">Numeric</option>
+					<option value="tencode">10 code</option>
+				</select>
+			</label>
+			<label>Code <input bind:value={codeForm.code} required placeholder="QTH" /></label>
+			<label>Slug <input bind:value={codeForm.slug} disabled={editingCode !== 'new'} placeholder="auto" /></label>
+			<label>Sort order <input type="number" bind:value={codeForm.sort_order} /></label>
+			<label class="wide">Meaning <textarea bind:value={codeForm.meaning} rows="3" required></textarea></label>
+			<label class="wide">Detail (pronunciation / question form / note) <textarea bind:value={codeForm.detail} rows="3"></textarea></label>
+			<div class="wide">
+				<button class="primary" disabled={busy} type="submit">Save</button>
+				<button disabled={busy} type="button" onclick={() => (editingCode = null)}>Cancel</button>
+			</div>
+		</form>
+	{/if}
+	<table>
+		<thead><tr><th>Code</th><th>Kind</th><th>Meaning</th><th>Origin</th><th></th></tr></thead>
+		<tbody>
+			{#each visibleCodes as c (c.slug)}
+				<tr class:tombstoned={c.deleted !== 0}>
+					<td class="mono">{c.code}</td>
+					<td>{c.kind}</td>
+					<td>{c.meaning.slice(0, 80)}{c.meaning.length > 80 ? '…' : ''}</td>
+					<td>{#if c.deleted !== 0}<span class="badge tomb">tombstoned</span>{:else}<span class="badge {c.source}">{c.source}</span>{/if}</td>
+					<td class="actions">
+						{#if c.deleted !== 0}
+							<button disabled={busy} onclick={() => run(async () => { await restoreCode(c.slug); return `Restored ${c.code}.`; })}>Restore</button>
+						{:else}
+							<button disabled={busy} onclick={() => startEditCode(c)}>Edit</button>
+							<button class="danger" disabled={busy} onclick={() => removeCode(c)}>Delete</button>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+</section>
+
+<section class="panel">
+	<div class="head">
+		<h2>External links</h2>
+		<button class="primary" disabled={busy} onclick={() => { editingReference = 'new'; referenceForm = blankReferenceForm(); }}>Add link</button>
+	</div>
+	<p class="muted small">
+		Shown under <a href="/codes?tab=links">Codes → External Links</a> (regulators also on the
+		Regions page). Links only — Bandscope does not scrape these sites.
+	</p>
+	{#if editingReference}
+		<form class="edit-form" onsubmit={(e) => { e.preventDefault(); saveReference(); }}>
+			<label>Title <input bind:value={referenceForm.title} required /></label>
+			<label>Publisher <input bind:value={referenceForm.publisher} /></label>
+			<label>Slug <input bind:value={referenceForm.slug} disabled={editingReference !== 'new'} placeholder="auto from title" /></label>
+			<label>Category
+				<select bind:value={referenceForm.category}>
+					{#each REFERENCE_CATEGORIES as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
+				</select>
+			</label>
+			<label class="wide">URL <input bind:value={referenceForm.url} required placeholder="https://…" /></label>
+			<label class="wide">What it's for <textarea bind:value={referenceForm.authority} rows="4"></textarea></label>
+			<label>Last checked <input bind:value={referenceForm.last_checked} placeholder="2026-12-18" /></label>
+			<div class="wide">
+				<button class="primary" disabled={busy} type="submit">Save</button>
+				<button disabled={busy} type="button" onclick={() => (editingReference = null)}>Cancel</button>
+			</div>
+		</form>
+	{/if}
+	<table>
+		<thead><tr><th>Link</th><th>Category</th><th>Origin</th><th></th></tr></thead>
+		<tbody>
+			{#each references as r (r.slug)}
+				<tr class:tombstoned={r.deleted !== 0}>
+					<td>
+						<a href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a>
+						<br /><span class="muted small">{r.publisher} · checked {r.last_checked}</span>
+					</td>
+					<td>{REFERENCE_CATEGORIES.find((c) => c.id === r.category)?.label ?? r.category}</td>
+					<td>{#if r.deleted !== 0}<span class="badge tomb">tombstoned</span>{:else}<span class="badge {r.source}">{r.source}</span>{/if}</td>
+					<td class="actions">
+						{#if r.deleted !== 0}
+							<button disabled={busy} onclick={() => run(async () => { await restoreReference(r.slug); return `Restored ${r.title}.`; })}>Restore</button>
+						{:else}
+							<button disabled={busy} onclick={() => startEditReference(r)}>Edit</button>
+							<button class="danger" disabled={busy} onclick={() => removeReference(r)}>Delete</button>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
 </section>
 
 <style>

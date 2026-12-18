@@ -1,0 +1,185 @@
+slug,kind,code,meaning,detail,sort_order
+phonetic-a,phonetic,A,Alfa,AL-fah,0
+phonetic-b,phonetic,B,Bravo,BRAH-voh,1
+phonetic-c,phonetic,C,Charlie,CHAR-lee,2
+phonetic-d,phonetic,D,Delta,DELL-tah,3
+phonetic-e,phonetic,E,Echo,ECK-oh,4
+phonetic-f,phonetic,F,Foxtrot,FOKS-trot,5
+phonetic-g,phonetic,G,Golf,GOLF,6
+phonetic-h,phonetic,H,Hotel,hoh-TELL,7
+phonetic-i,phonetic,I,India,IN-dee-ah,8
+phonetic-j,phonetic,J,Juliett,JEW-lee-ett,9
+phonetic-k,phonetic,K,Kilo,KEY-loh,10
+phonetic-l,phonetic,L,Lima,LEE-mah,11
+phonetic-m,phonetic,M,Mike,MIKE,12
+phonetic-n,phonetic,N,November,no-VEM-ber,13
+phonetic-o,phonetic,O,Oscar,OSS-cah,14
+phonetic-p,phonetic,P,Papa,pah-PAH,15
+phonetic-q,phonetic,Q,Quebec,keh-BECK,16
+phonetic-r,phonetic,R,Romeo,ROW-me-oh,17
+phonetic-s,phonetic,S,Sierra,see-AIR-rah,18
+phonetic-t,phonetic,T,Tango,TANG-go,19
+phonetic-u,phonetic,U,Uniform,YOU-nee-form,20
+phonetic-v,phonetic,V,Victor,VIK-tah,21
+phonetic-w,phonetic,W,Whiskey,WISS-key,22
+phonetic-x,phonetic,X,X-ray,ECKS-ray,23
+phonetic-y,phonetic,Y,Yankee,YANG-key,24
+phonetic-z,phonetic,Z,Zulu,ZOO-loo,25
+phonetic-digit-0,phonetic,0,Zero,ZE-ro,100
+phonetic-digit-1,phonetic,1,One,WUN,101
+phonetic-digit-2,phonetic,2,Two,TOO,102
+phonetic-digit-3,phonetic,3,Three,TREE,103
+phonetic-digit-4,phonetic,4,Four,FOW-er,104
+phonetic-digit-5,phonetic,5,Five,FIFE,105
+phonetic-digit-6,phonetic,6,Six,SIX,106
+phonetic-digit-7,phonetic,7,Seven,SEV-en,107
+phonetic-digit-8,phonetic,8,Eight,AIT,108
+phonetic-digit-9,phonetic,9,Nine,NIN-er,109
+phonetic-digit-10,phonetic,.,Decimal,DAY-see-mal,110
+phonetic-digit-11,phonetic,00,Hundred,HUN-dred,111
+phonetic-digit-12,phonetic,000,Thousand,TOU-sand,112
+morse-a,morse,A,.-,Alfa,200
+morse-b,morse,B,-...,Bravo,201
+morse-c,morse,C,-.-.,Charlie,202
+morse-d,morse,D,-..,Delta,203
+morse-e,morse,E,.,Echo,204
+morse-f,morse,F,..-.,Foxtrot,205
+morse-g,morse,G,--.,Golf,206
+morse-h,morse,H,....,Hotel,207
+morse-i,morse,I,..,India,208
+morse-j,morse,J,.---,Juliett,209
+morse-k,morse,K,-.-,Kilo,210
+morse-l,morse,L,.-..,Lima,211
+morse-m,morse,M,--,Mike,212
+morse-n,morse,N,-.,November,213
+morse-o,morse,O,---,Oscar,214
+morse-p,morse,P,.--.,Papa,215
+morse-q,morse,Q,--.-,Quebec,216
+morse-r,morse,R,.-.,Romeo,217
+morse-s,morse,S,...,Sierra,218
+morse-t,morse,T,-,Tango,219
+morse-u,morse,U,..-,Uniform,220
+morse-v,morse,V,...-,Victor,221
+morse-w,morse,W,.--,Whiskey,222
+morse-x,morse,X,-..-,X-ray,223
+morse-y,morse,Y,-.--,Yankee,224
+morse-z,morse,Z,--..,Zulu,225
+morse-1,morse,1,.----,digit,226
+morse-2,morse,2,..---,digit,227
+morse-3,morse,3,...--,digit,228
+morse-4,morse,4,....-,digit,229
+morse-5,morse,5,.....,digit,230
+morse-6,morse,6,-....,digit,231
+morse-7,morse,7,--...,digit,232
+morse-8,morse,8,---..,digit,233
+morse-9,morse,9,----.,digit,234
+morse-0,morse,0,-----,digit,235
+morse-punct-0,morse,.,.-.-.-,period / full stop,300
+morse-punct-1,morse,",",--..--,comma,301
+morse-punct-2,morse,?,..--..,question mark,302
+morse-punct-3,morse,',.----.,apostrophe,303
+morse-punct-4,morse,!,-.-.--,exclamation mark,304
+morse-punct-5,morse,/,-..-.,slash / fraction bar,305
+morse-punct-6,morse,(,-.--.,open parenthesis,306
+morse-punct-7,morse,),-.--.-,close parenthesis,307
+morse-punct-8,morse,&,.-...,ampersand (wait / AS),308
+morse-punct-9,morse,:,---...,colon,309
+morse-punct-10,morse,;,-.-.-.,semicolon,310
+morse-punct-11,morse,=,-...-,"equals (BT, break)",311
+morse-punct-12,morse,+,.-.-.,"plus (AR, end of message)",312
+morse-punct-13,morse,-,-....-,hyphen / minus,313
+morse-punct-14,morse,_,..--.-,underscore,314
+morse-punct-15,morse,"""",.-..-.,quotation mark,315
+morse-punct-16,morse,$,...-..-,dollar sign,316
+morse-punct-17,morse,@,.--.-.,at sign,317
+morse-sos,morse,SOS,...---...,"prosign: distress signal, sent as one character with no gaps",400
+morse-ar,morse,AR,.-.-.,prosign: end of message,401
+morse-sk,morse,SK,...-.-,prosign: end of contact / clear,402
+morse-bt,morse,BT,-...-,prosign: break / separator between parts,403
+morse-kn,morse,KN,-.--.,"prosign: go ahead, specific station only",404
+morse-bk,morse,BK,-...-.-,"prosign: break, back to you",405
+morse-as,morse,AS,.-...,prosign: wait,406
+morse-ct,morse,CT,-.-.-,prosign: start of transmission / attention,407
+morse-hh,morse,HH,........,prosign: error (eight dits),408
+morse-ve,morse,VE,...-.,prosign: understood / verified,409
+qcode-qra,qcode,QRA,My station is called …,What is the name of your station?,500
+qcode-qrg,qcode,QRG,Your exact frequency is …,What is my exact frequency?,501
+qcode-qrh,qcode,QRH,Your frequency varies.,Does my frequency vary?,502
+qcode-qri,qcode,QRI,Your tone is … (good / variable / bad).,How is the tone of my transmission?,503
+qcode-qrk,qcode,QRK,Your readability is … (1–5).,What is the readability of my signals?,504
+qcode-qrl,qcode,QRL,I am busy; please do not interfere.,Are you busy?,505
+qcode-qrm,qcode,QRM,I am being interfered with (man-made interference).,Are you being interfered with?,506
+qcode-qrn,qcode,QRN,I am troubled by static (natural noise).,Are you troubled by static?,507
+qcode-qro,qcode,QRO,Increase power.,Shall I increase power?,508
+qcode-qrp,qcode,QRP,Decrease power — also shorthand for low-power operating (often ≤5 W).,Shall I decrease power?,509
+qcode-qrq,qcode,QRQ,Send faster (… words per minute).,Shall I send faster?,510
+qcode-qrs,qcode,QRS,Send more slowly (… words per minute).,Shall I send more slowly?,511
+qcode-qrt,qcode,QRT,I am stopping sending / closing down.,Shall I stop sending?,512
+qcode-qru,qcode,QRU,I have nothing for you.,Have you anything for me?,513
+qcode-qrv,qcode,QRV,I am ready.,Are you ready?,514
+qcode-qrx,qcode,QRX,I will call you again at … / please stand by.,When will you call me again?,515
+qcode-qrz,qcode,QRZ,You are being called by …,Who is calling me?,516
+qcode-qsb,qcode,QSB,Your signals are fading.,Are my signals fading?,517
+qcode-qsd,qcode,QSD,Your keying is defective.,Is my keying defective?,518
+qcode-qsk,qcode,QSK,I can hear you between signals (full break-in).,Can you hear me between your signals?,519
+qcode-qsl,qcode,QSL,I acknowledge receipt — also the confirmation card itself.,Can you acknowledge receipt?,520
+qcode-qso,qcode,QSO,I can communicate with … direct — also a contact/conversation.,Can you communicate with … direct?,521
+qcode-qsp,qcode,QSP,I will relay to …,Will you relay to …?,522
+qcode-qst,qcode,QST,Attention all amateurs: announcement follows (ARRL QST magazine is named for it).,General call / announcement,523
+qcode-qsy,qcode,QSY,Change to transmitting on another frequency (… ).,Shall I change frequency?,524
+qcode-qth,qcode,QTH,My location is …,What is your location?,525
+qcode-qtr,qcode,QTR,The correct time is …,What is the correct time?,526
+qcode-qtx,qcode,QTX,I will keep my station open for further communication.,Will you keep your station open for further communication?,527
+numeric-73,numeric,73,Best regards,The classic sign-off. Never '73s' — it is already plural in spirit.,600
+numeric-88,numeric,88,Love and kisses,"Affectionate sign-off, traditionally to/from YL operators.",601
+numeric-55,numeric,55,Good luck / success,"CW shorthand, especially in some European traditions.",602
+numeric-30,numeric,30,End / no more to say,"From journalism: the end of the story, nothing follows.",603
+numeric-99,numeric,99,Go away / get lost,Jocular at best; use with care.,604
+tencode-10-0,tencode,10-0,Caution,,700
+tencode-10-1,tencode,10-1,Receiving poorly,,701
+tencode-10-2,tencode,10-2,Receiving well,,702
+tencode-10-3,tencode,10-3,Stop transmitting,,703
+tencode-10-4,tencode,10-4,Acknowledgment / OK / message received,,704
+tencode-10-5,tencode,10-5,Relay message,,705
+tencode-10-6,tencode,10-6,Busy; stand by,,706
+tencode-10-7,tencode,10-7,Out of service,,707
+tencode-10-8,tencode,10-8,In service / available,,708
+tencode-10-9,tencode,10-9,Repeat message,,709
+tencode-10-12,tencode,10-12,Visitors / officials present,,710
+tencode-10-13,tencode,10-13,Weather / road conditions,,711
+tencode-10-16,tencode,10-16,Domestic disturbance,,712
+tencode-10-19,tencode,10-19,Return to station,,713
+tencode-10-20,tencode,10-20,Location ('what's your twenty?'),,714
+tencode-10-21,tencode,10-21,Call by telephone,,715
+tencode-10-22,tencode,10-22,Disregard / cancel,,716
+tencode-10-23,tencode,10-23,Arrived at scene,,717
+tencode-10-24,tencode,10-24,Assignment completed,,718
+tencode-10-26,tencode,10-26,Detaining subject,,719
+tencode-10-27,tencode,10-27,Driver licence check,,720
+tencode-10-28,tencode,10-28,Vehicle registration check,,721
+tencode-10-29,tencode,10-29,Check for wants/warrants,,722
+tencode-10-31,tencode,10-31,Crime in progress,,723
+tencode-10-32,tencode,10-32,Person with a gun,,724
+tencode-10-33,tencode,10-33,Emergency; all units stand by,,725
+tencode-10-36,tencode,10-36,Correct time,,726
+tencode-10-38,tencode,10-38,Traffic stop (suspicious),,727
+tencode-10-39,tencode,10-39,Urgent; lights and siren,,728
+tencode-10-40,tencode,10-40,Silent run; no lights/siren,,729
+tencode-10-41,tencode,10-41,Beginning tour of duty,,730
+tencode-10-42,tencode,10-42,Ending tour of duty,,731
+tencode-10-50,tencode,10-50,Traffic accident,,732
+tencode-10-51,tencode,10-51,Wrecker / tow needed,,733
+tencode-10-52,tencode,10-52,Ambulance needed,,734
+tencode-10-53,tencode,10-53,Road blocked,,735
+tencode-10-55,tencode,10-55,Intoxicated driver,,736
+tencode-10-57,tencode,10-57,Hit and run,,737
+tencode-10-70,tencode,10-70,Fire alarm,,738
+tencode-10-71,tencode,10-71,Shooting,,739
+tencode-10-74,tencode,10-74,Negative / no,,740
+tencode-10-76,tencode,10-76,En route,,741
+tencode-10-77,tencode,10-77,Estimated time of arrival,,742
+tencode-10-78,tencode,10-78,Need assistance,,743
+tencode-10-80,tencode,10-80,Pursuit in progress,,744
+tencode-10-97,tencode,10-97,Arrived / checking signal,,745
+tencode-10-98,tencode,10-98,Finished assignment,,746
+tencode-10-99,tencode,10-99,Wanted / stolen indicated,,747

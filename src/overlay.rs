@@ -123,7 +123,7 @@ pub const COLLECTIONS: &[CollectionDef] = &[
         file: "references.csv",
         key: "slug",
         sort_column: "slug",
-        columns: &["slug", "title", "publisher", "url", "authority", "last_checked"],
+        columns: &["slug", "title", "publisher", "url", "authority", "last_checked", "category"],
         embedded: include_str!("../data/references.csv"),
     },
     CollectionDef {
@@ -151,6 +151,15 @@ pub const COLLECTIONS: &[CollectionDef] = &[
             "retired_as_of",
         ],
         embedded: include_str!("../data/repeaters.csv"),
+    },
+    CollectionDef {
+        name: "codes",
+        table: "codes",
+        file: "codes.csv",
+        key: "slug",
+        sort_column: "sort_order",
+        columns: &["slug", "kind", "code", "meaning", "detail", "sort_order"],
+        embedded: include_str!("../data/codes.csv"),
     },
     CollectionDef {
         name: "glossary",
@@ -619,6 +628,19 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
                 ]));
             }
         }
+        "codes" => {
+            let db = sqlx::query_as::<_, (String, String, String, String, String, i64, String, i64, i64)>(
+                "SELECT slug, kind, code, meaning, detail, sort_order, source, locked, deleted FROM codes",
+            ).fetch_all(pool).await?;
+            for (slug, kind, code, meaning, detail, sort_order, source, locked, deleted) in db {
+                rows.push(BTreeMap::from([
+                    ("slug".into(), slug), ("kind".into(), kind), ("code".into(), code),
+                    ("meaning".into(), meaning), ("detail".into(), detail),
+                    ("sort_order".into(), sort_order.to_string()), ("_source".into(), source),
+                    ("_locked".into(), locked.to_string()), ("_deleted".into(), deleted.to_string()),
+                ]));
+            }
+        }
         "glossary" => {
             let db = sqlx::query_as::<_, (String, String, String, String, String, String, i64, i64)>(
                 "SELECT slug, term, category, definition, see_also, source, locked, deleted FROM glossary",
@@ -633,14 +655,15 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
             }
         }
         "references" => {
-            let db = sqlx::query_as::<_, (String, String, String, String, String, String, String, i64, i64)>(
-                "SELECT slug, title, publisher, url, authority, last_checked, source, locked, deleted FROM external_references",
+            let db = sqlx::query_as::<_, (String, String, String, String, String, String, String, String, i64, i64)>(
+                "SELECT slug, title, publisher, url, authority, last_checked, category, source, locked, deleted FROM external_references",
             ).fetch_all(pool).await?;
-            for (slug, title, publisher, url, authority, last_checked, source, locked, deleted) in db {
+            for (slug, title, publisher, url, authority, last_checked, category, source, locked, deleted) in db {
                 rows.push(BTreeMap::from([
                     ("slug".into(), slug), ("title".into(), title),
                     ("publisher".into(), publisher), ("url".into(), url),
                     ("authority".into(), authority), ("last_checked".into(), last_checked),
+                    ("category".into(), category),
                     ("_source".into(), source), ("_locked".into(), locked.to_string()),
                     ("_deleted".into(), deleted.to_string()),
                 ]));
@@ -722,6 +745,14 @@ pub async fn replace_db_rows(
                     .bind({ let v = get(row, "retired_as_of").trim(); if v.is_empty() { None } else { Some(v.to_string()) } })
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
+            "codes" => {
+                let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
+                sqlx::query("INSERT INTO codes (slug, kind, code, meaning, detail, sort_order, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(get(row, "slug")).bind(get(row, "kind")).bind(get(row, "code"))
+                    .bind(get(row, "meaning")).bind(get(row, "detail"))
+                    .bind(get(row, "sort_order").parse::<i64>().unwrap_or(0))
+                    .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
+            }
             "glossary" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
                 sqlx::query("INSERT INTO glossary (slug, term, category, definition, see_also, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -731,9 +762,10 @@ pub async fn replace_db_rows(
             }
             "references" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO external_references (slug, title, publisher, url, authority, last_checked, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO external_references (slug, title, publisher, url, authority, last_checked, category, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                     .bind(get(row, "slug")).bind(get(row, "title")).bind(get(row, "publisher"))
                     .bind(get(row, "url")).bind(get(row, "authority")).bind(get(row, "last_checked"))
+                    .bind({ let v = get(row, "category").trim(); if v.is_empty() { "regulators" } else { v } })
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             other => bail!("unknown collection {other}"),

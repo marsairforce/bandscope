@@ -118,11 +118,26 @@ Your logbook rows are never touched by seeding.
   cross-linked from first mentions on working pages. Seed terms live in
   `data/glossary.csv`; add/edit your own in Settings (definition is a
   proper textarea), user layer via the overlay lifecycle.
+- `/codes` **Codes** — the staple wall-chart references, sub-tabbed
+  (`/codes?tab=phonetic|morse|qcode|tencode|links`): NATO/ICAO phonetic
+  alphabet with pronunciations and a spell-a-callsign box; Morse code
+  (letters, digits, punctuation, prosigns) with dit/dah rendering,
+  click-to-hear and a text player (WebAudio, 5–30 WPM, PARIS timing);
+  Q codes as question/statement pairs plus numeric sign-offs (73, 88…);
+  ten-codes with the honest caveat that meanings vary by agency and
+  amateurs prefer plain language; and **External Links** — callsign
+  lookup (ISED, QRZ, HamQTH), regulators & band plans, propagation
+  (PSK Reporter, WSPRnet, NOAA SWPC), listening online (KiwiSDR,
+  WebSDR), software & directories (RepeaterBook, CHIRP, RTL-SDR Blog).
+  Links only: Bandscope does not scrape these sites (terms, fragility);
+  data flows in only through sanctioned paths like your own
+  RepeaterBook token. Seed data in `data/codes.csv` +
+  `data/references.csv`; add/edit in Settings.
 - `/settings` **Settings** — home location (label + lat/lon or Maidenhead
   grid; stored only in the local database), data collections overview
-  (row counts, origin, dirty state vs files), notable-frequency, glossary and
-  repeater CRUD, Reload seed data with diff preview, Export
-  overlay/seed, and destructive Reset.
+  (row counts, origin, dirty state vs files), notable-frequency, glossary,
+  repeater, codes and external-link CRUD, Reload seed data with diff
+  preview, Export overlay/seed, and destructive Reset.
 
 ## API
 
@@ -135,7 +150,8 @@ Your logbook rows are never touched by seeding.
 | `GET /api/countries` | seeded country notes (code, region, regulator, reference_url, notes) |
 | `GET /api/glossary` | glossary terms (slug, term, category, definition, see_also); POST/PUT/DELETE/restore for Settings CRUD |
 | `GET /api/modes` | mode reference (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes) |
-| `GET /api/references` | canonical external references (slug, title, publisher, url, authority, last_checked) |
+| `GET /api/codes[?include_deleted=1]` | code reference entries (slug, kind, code, meaning, detail, sort_order); POST/PUT/DELETE/restore for Settings CRUD |
+| `GET /api/references[?include_deleted=1]` | external links (slug, title, publisher, url, authority, last_checked, category); POST/PUT/DELETE/restore for Settings CRUD |
 | `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) |
 | `POST /api/notable` | create a user-layer notable frequency (slug auto-generated if omitted) |
 | `PUT /api/notable/{slug}` | edit (copy-on-write: origin becomes `user`; slug immutable) |

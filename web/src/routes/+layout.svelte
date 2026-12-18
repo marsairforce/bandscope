@@ -13,6 +13,7 @@
 		{ href: '/regions', label: 'Regions' },
 		{ href: '/repeaters', label: 'Repeaters' },
 		{ href: '/glossary', label: 'Glossary' },
+		{ href: '/codes', label: 'Codes' },
 		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/settings', label: 'Settings' }
 	];

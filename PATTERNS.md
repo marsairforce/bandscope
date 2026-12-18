@@ -246,3 +246,39 @@ automatic term-spotting in rendered text: carpet-linking every
 occurrence makes prose unreadable and links wrong senses. `see_also`
 is a semicolon slug list validated by test, not a join table — at
 glossary scale, a string and a test beat a schema.
+
+## 2026-12-18 — Codes & external links: the wall chart, and links not scraping
+
+**Pattern.** Every radio room has staple references pinned to the
+wall — phonetic alphabet, Morse, Q codes, ten-codes — and a beginner's
+reference app should too, as data, not hard-coded markup: one `codes`
+overlay collection with a `kind` column (phonetic/morse/qcode/numeric/
+tencode), sub-tabs on one page, search per tab, Settings CRUD. Where a
+reference can be *experienced* cheaply, do that: Morse is audible
+(WebAudio, PARIS timing, click a character or play text at 5–30 WPM),
+the phonetic tab spells your callsign. Q codes carry both question and
+statement forms because that duality is the thing beginners miss;
+ten-codes carry their caveat (agency-varying, plain language preferred
+on amateur bands) because an unlabelled table would teach false
+confidence.
+
+**External links are links, not scraping.** The references collection
+grew a `category` column and a curated link list (ISED callsign
+lookup, QRZ, PSK Reporter, KiwiSDR, RepeaterBook…). Travis floated
+scraping ISED; we chose links only — scraping government/directory
+sites is fragile (markup changes, bot walls) and often against terms,
+and a link with a good "what it's for" note serves the learner nearly
+as well. If data ever needs to flow in, the pattern is a `fetch` verb
+through a sanctioned API with the user's own token (RepeaterBook),
+writing to the user overlay — never a scraper, never bundled.
+
+**Where used.** Bandscope `feat/codes` (184 code entries, 18 external
+links, migrations 010–011, `/codes` sub-tabs, Settings CRUD for both
+collections; RepeaterBook pinned first in Software & directories as
+the one directory Bandscope integrates with).
+
+**Divergence.** One collection with a kind column rather than five
+collections: the rows share shape (code/meaning/detail) and lifecycle,
+and sub-tabs are a view concern. Morse timing logic is specified and
+unit-tested in Rust (`morse_units`, PARIS) and mirrored in the
+frontend player, rather than duplicated untested.
