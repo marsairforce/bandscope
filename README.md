@@ -9,6 +9,10 @@ Rust (axum, tokio, sqlx) backend and a SvelteKit frontend, dark theme —
 the same stack and feel as [periodic-lab](https://github.com/marsairforce/periodic-lab).
 SQLite for now; PostgreSQL later (see below).
 
+![Bandscope Spectrum Explorer: HF shortwave view (3–30 MHz) with the VFO tuned to 7.074 MHz FT8, service lanes for amateur, broadcast, aviation/marine and utility allocations, and RTL-SDR Blog V4 coverage overlay](docs/screenshot.png)
+
+![Bandscope Shortwave Guide: broadcast meter-band tiles from 120m to 11m that zoom the spectrum explorer, above a filterable list of notable listening frequencies](docs/screenshot-guide.png)
+
 Recurring design patterns across this and sibling apps are recorded in
 [PATTERNS.md](PATTERNS.md).
 
