@@ -17,6 +17,7 @@
 	let notable = $state<NotableFrequency[]>([]);
 	let loadError = $state('');
 	let category = $state<NotableCategory | 'all'>('all');
+	let hideRetired = $state(true);
 
 	onMount(async () => {
 		try {
@@ -26,8 +27,13 @@
 		}
 	});
 
+	const retiredCount = $derived(notable.filter((n) => n.retired_as_of).length);
 	const visible = $derived(
-		category === 'all' ? notable : notable.filter((n) => n.category === category)
+		notable.filter(
+			(n) =>
+				(category === 'all' || n.category === category) &&
+				(!hideRetired || !n.retired_as_of)
+		)
 	);
 
 	/** Prototype-style frequency: 17.200 kHz, 7.074 MHz, 1575.420 MHz. */
@@ -106,10 +112,14 @@
 					{c.label}
 				</button>
 			{/each}
+			<label class="retired-toggle">
+				<input type="checkbox" bind:checked={hideRetired} />
+				Hide retired ({retiredCount})
+			</label>
 		</div>
 	</div>
 	{#each visible as n (n.slug)}
-		<article class="notable">
+		<article class="notable" class:retired={!!n.retired_as_of}>
 			<div class="notable-main">
 				<div class="notable-meta mono">
 					<span class="notable-freq">{fmtNotable(n.freq_hz)}</span>
@@ -122,6 +132,7 @@
 						{notableCategoryLabel(n.category)}
 					</span>
 					<span class="muted">· {n.location}</span>
+					{#if n.retired_as_of}<span class="retired-badge">Retired {n.retired_as_of}</span>{/if}
 				</div>
 				<h3>{n.name}</h3>
 				<p class="muted">
@@ -178,7 +189,7 @@
 			of tones at places like 7.074 and 14.074 MHz, decodable with WSJT-X.
 		</li>
 		<li>
-			<strong>First targets.</strong> Time stations are the friendliest signals on the dial: CHU
+			<strong>First targets.</strong> Time stations are the friendliest signals on the dial: WWV
 			(Ottawa) on 3.330, 7.850 and 14.670 MHz, and WWV/WWVH on 2.5, 5, 10, 15 and 20 MHz. If you
 			can hear those, your setup works, and which ones are audible tells you what the ionosphere is
 			doing right now.
@@ -285,7 +296,7 @@
 			vanishing in minutes. The magic band earns its name.
 		</li>
 		<li>
-			<strong>Check before you tune.</strong> WWV/CHU audibility, the FT8 watering holes, and the
+			<strong>Check before you tune.</strong> WWV audibility, the FT8 watering holes, and the
 			broadcast bands are a free propagation report. Log what you hear with the time — patterns
 			show up in your own logbook within a few weeks.
 		</li>
@@ -391,6 +402,21 @@
 		line-height: 1.4;
 	}
 
+	.retired-toggle {
+		display: inline-flex;
+		gap: 0.4rem;
+		align-items: center;
+		cursor: pointer;
+	}
+	.notable.retired {
+		opacity: 0.55;
+	}
+	.retired-badge {
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		padding: 0.05rem 0.5rem;
+		font-size: 0.78em;
+	}
 	.notable-head {
 		display: flex;
 		justify-content: space-between;

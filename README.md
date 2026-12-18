@@ -97,7 +97,13 @@ Your logbook rows are never touched by seeding.
   Station pins layer over the map: notable transmitters (amber) and your
   own logbook coordinates (pink), with show/hide checkboxes, a search
   filter, and a detail card per pin. Deep links: `?notable=<slug>`,
-  `?log=<id>`, or a bare `?pin=<lat>,<lon>&label=<text>`.
+  `?log=<id>`, or a bare `?pin=<lat>,<lon>&label=<text>`. Selecting a
+  region drills in: the map zooms to that region, country borders and
+  labels appear (pins keep working), and clicking a country opens its
+  panel — ITU region, regulator, allocation reference, and differences
+  from the regional baseline where seeded (`data/countries.csv`).
+  Deep links: `?region=2` (zoomed), `?country=CA` (country selected);
+  the World button zooms back out.
 - `/settings` **Settings** — data collections overview (row counts, origin,
   dirty state vs files), notable-frequency CRUD, Reload seed data with
   diff preview, Export overlay/seed, and destructive Reset.
@@ -110,6 +116,7 @@ Your logbook rows are never touched by seeding.
 | `GET /api/allocations` | curated allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region) |
 | `GET /api/receivers` | SDR coverage presets (name, notes, ranges) |
 | `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
+| `GET /api/countries` | seeded country notes (code, region, regulator, reference_url, notes) |
 | `GET /api/modes` | mode reference (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes) |
 | `GET /api/references` | canonical external references (slug, title, publisher, url, authority, last_checked) |
 | `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) |
@@ -150,7 +157,7 @@ Invalid values are ignored or clamped.
   WWVB/DCF77/MSF, AM broadcast, every HF amateur band with Canadian /
   ITU Region 2 edges (80 m to 4.0 MHz, 40 m to 7.3 MHz, 2 m 144–148 MHz,
   70 cm 430–450 MHz, channelized 60 m), shortwave broadcast bands
-  (120 m–11 m), WWV/WWVH and CHU (3.330/7.850/14.670 MHz) time stations,
+  (120 m–11 m), WWV/WWVH time stations and CHU (3.330/7.850/14.670 MHz, retired 2026-06-22 — kept as history, hidden by default),
   aviation and marine HF, CB, 6 m, FM broadcast, airband, APRS 144.390 MHz,
   marine VHF, Weatheradio/NOAA 162.4–162.55 MHz, 1.25 m, GMRS/FRS,
   33 cm/915 MHz ISM, ADS-B 1090 MHz, 23 cm and GPS L1.
@@ -184,7 +191,7 @@ Invalid values are ignored or clamped.
 ## Data lifecycle (overlay model)
 
 Curated collections — `allocations`, `receivers`, `shortwave_bands`,
-`notable`, `modes`, `references` — are seed CSVs in git (`data/<collection>.csv`) plus an
+`notable`, `modes`, `countries`, `references` — are seed CSVs in git (`data/<collection>.csv`) plus an
 optional user overlay (`data/<collection>-user.csv`, gitignored, may
 not exist). Think union filesystem with copy-on-write:
 
@@ -284,6 +291,13 @@ docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to 
   overlays clipped to land, rendered as inline SVG — no map tiles or CDN,
   so it works offline. Region boundaries are schematic; the legal
   definitions are ITU Radio Regulations Article 5. Canada is Region 2.
+- Country drill-in borders bundle Natural Earth 1:110m countries
+  (public domain, via world-atlas; ~133 KB of SVG paths in
+  `web/src/lib/countries.ts`, 176 countries, Antarctica dropped).
+  Seeded country notes (12: Canada, US, Mexico, Brazil, UK, Germany,
+  France, South Africa, Japan, Australia, India, China) live in
+  `data/countries.csv` under the overlay lifecycle; unseeded countries
+  show borders and region only until someone adds a row.
 - Canonical references live in `data/references.csv` (ISED Canadian Table
   of Frequency Allocations, ITU Radio Regulations Article 5, RAC 0–30 MHz
   Band Plan, FCC Online Table), each with publisher, what it is

@@ -48,6 +48,8 @@ export interface NotableFrequency {
 	/** Approximate transmitter location (WGS84), when known. */
 	latitude: number | null;
 	longitude: number | null;
+	/** ISO yyyy-mm-dd the station left the air; null while live. */
+	retired_as_of: string | null;
 	/** 'seed' = from data/notable.csv; 'user' = overlay/CRUD layer. */
 	source: string;
 	locked: number;
@@ -78,6 +80,19 @@ export interface ExternalReference {
 	url: string;
 	authority: string;
 	last_checked: string;
+	source: string;
+	locked: number;
+	deleted: number;
+}
+
+export interface Country {
+	id: number;
+	code: string;
+	name: string;
+	region: string;
+	regulator: string;
+	reference_url: string;
+	notes: string;
 	source: string;
 	locked: number;
 	deleted: number;
@@ -165,6 +180,7 @@ export const fetchNotable = (includeDeleted = false) =>
 	getJson<NotableFrequency[]>(`/api/notable${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchModes = () => getJson<Mode[]>('/api/modes');
 export const fetchReferences = () => getJson<ExternalReference[]>('/api/references');
+export const fetchCountries = () => getJson<Country[]>('/api/countries');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
 
 export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<LogEntry[]> {

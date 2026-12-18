@@ -2,9 +2,11 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
+		fetchCountries,
 		fetchLog,
 		fetchNotable,
 		fetchReferences,
+		type Country,
 		type ExternalReference,
 		type LogEntry,
 		type NotableFrequency
@@ -13,6 +15,7 @@
 	import { fmtDateTime, fmtFreq } from '../../lib/format';
 	import { fmtCoordinate, modeChips, modeUrl } from '../../lib/links';
 	import { LAND_PATH } from '../../lib/world';
+	import { COUNTRIES, type CountryShape } from '../../lib/countries';
 
 	// Land outline: bundled Natural Earth 110m (see lib/world.ts),
 	// equirectangular 1000x500: x = (lon+180)/360*1000,
@@ -80,9 +83,59 @@
 	let error = $state('');
 	let showNotable = $state(true);
 	let showLog = $state(true);
+	let showRetired = $state(false);
 	let pinSearch = $state('');
 	let selectedPinKey = $state<string | null>(null);
 	let adhocPin = $state<MapPin | null>(null);
+	let countries = $state<Country[]>([]);
+	let selectedCountry = $state<CountryShape | null>(null);
+	// Drill-in viewBox: world by default, region extent when drilled.
+	const REGION_VIEWS: Record<number, [number, number, number, number]> = {
+		1: [395, 35, 310, 330],
+		2: [5, 5, 430, 430],
+		3: [585, 30, 415, 380]
+	};
+	const WORLD_VIEW: [number, number, number, number] = [0, 0, 1000, 500];
+	let view = $state<[number, number, number, number]>([...WORLD_VIEW]);
+	let drilled = $state(false);
+	const scale = $derived(view[2] / 1000); // shrink strokes/labels/pins as we zoom
+	function zoomTo(target: [number, number, number, number]) {
+		const from = [...view] as [number, number, number, number];
+		if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+			view = [...target];
+			return;
+		}
+		const start = performance.now();
+		const step = (t: number) => {
+			const k = Math.min(1, (t - start) / 550);
+			const e = 1 - Math.pow(1 - k, 3);
+			view = from.map((v, i) => v + (target[i] - v) * e) as [number, number, number, number];
+			if (k < 1) requestAnimationFrame(step);
+		};
+		requestAnimationFrame(step);
+	}
+	function showWorld() {
+		drilled = false;
+		selectedCountry = null;
+		zoomTo(WORLD_VIEW);
+		const url = new URL(window.location.href);
+		url.searchParams.delete('region');
+		url.searchParams.delete('country');
+		history.replaceState(null, '', url);
+	}
+	function selectCountry(shape: CountryShape) {
+		selectedCountry = shape;
+		selected = shape.region;
+		drilled = true;
+		zoomTo(REGION_VIEWS[shape.region]);
+		const url = new URL(window.location.href);
+		url.searchParams.set('region', String(shape.region));
+		if (shape.code) url.searchParams.set('country', shape.code);
+		history.replaceState(null, '', url);
+	}
+	const seededCountry = $derived(
+		selectedCountry ? countries.find((c) => c.code === selectedCountry?.code) : undefined
+	);
 
 	function x(lon: number): number {
 		return ((lon + 180) / 360) * 1000;
@@ -96,6 +149,8 @@
 
 	function select(n: number) {
 		selected = n;
+		drilled = true;
+		zoomTo(REGION_VIEWS[n]);
 		const url = new URL(window.location.href);
 		url.searchParams.set('region', String(n));
 		history.replaceState(null, '', url);
@@ -133,6 +188,7 @@
 	const visiblePins = $derived(
 		allPins.filter((p) => {
 			if (p.kind === 'notable' && !showNotable) return false;
+			if (p.kind === 'notable' && p.notable?.retired_as_of && !showRetired) return false;
 			if (p.kind === 'log' && !showLog) return false;
 			const q = pinSearch.trim().toLowerCase();
 			return q === '' || p.search.includes(q) || p.label.toLowerCase().includes(q);
@@ -164,12 +220,27 @@
 	onMount(async () => {
 		const params = page.url.searchParams;
 		const region = Number(params.get('region'));
-		if ([1, 2, 3].includes(region)) selected = region;
+		if ([1, 2, 3].includes(region)) {
+			selected = region;
+			drilled = true;
+			view = [...REGION_VIEWS[region]];
+		}
+		const countryCode = params.get('country')?.toUpperCase();
+		if (countryCode) {
+			const shape = COUNTRIES.find((c) => c.code === countryCode);
+			if (shape) {
+				selectedCountry = shape;
+				selected = shape.region;
+				drilled = true;
+				view = [...REGION_VIEWS[shape.region]];
+			}
+		}
 		try {
-			[references, notable, entries] = await Promise.all([
+			[references, notable, entries, countries] = await Promise.all([
 				fetchReferences(),
 				fetchNotable(),
-				fetchLog()
+				fetchLog(),
+				fetchCountries()
 			]);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
@@ -182,6 +253,7 @@
 		const pinParam = params.get('pin');
 		if (notableSlug) {
 			showNotable = true;
+			showRetired = true; // deep link to a retired pin must reveal it
 			if (allPins.some((p) => p.key === `notable:${notableSlug}`)) {
 				selectedPinKey = `notable:${notableSlug}`;
 			}
@@ -221,7 +293,7 @@
 <p class="muted">
 	The world is divided into three radio regions, and band edges differ between them — which is why
 	a European band chart will lie to you in Canada. Click a region on the map (or below) to
-	highlight it. Boundaries are schematic; the legal definitions are in ITU Radio Regulations
+	highlight it and drill in to country borders; click a country for its regulator and allocation notes. Boundaries are schematic; the legal definitions are in ITU Radio Regulations
 	Article 5. <strong>Canada is Region 2.</strong> Pins mark approximate transmitter locations for
 	notable stations and coordinates from your own logbook — click one for details.
 </p>
@@ -232,6 +304,10 @@
 			<input type="checkbox" bind:checked={showNotable} />
 			<span class="dot" style="background:{PIN_COLORS.notable}"></span>
 			Notable stations ({notablePinCount})
+		</label>
+		<label>
+			<input type="checkbox" bind:checked={showRetired} />
+			Show retired
 		</label>
 		<label>
 			<input type="checkbox" bind:checked={showLog} />
@@ -246,7 +322,7 @@
 		/>
 		<span class="muted">{visiblePins.length} pin{visiblePins.length === 1 ? '' : 's'} shown</span>
 	</div>
-	<svg viewBox="0 0 1000 500" role="img" aria-label="World map with ITU regions and station pins">
+	<svg viewBox="{view.join(' ')}" role="img" aria-label="World map with ITU regions and station pins">
 		<defs>
 			<clipPath id="land-clip">
 				<path d={LAND_PATH} />
@@ -280,21 +356,51 @@
 			{/each}
 		</g>
 		<!-- glowing coastlines on top -->
-		<path d={LAND_PATH} class="coast" />
-		<text x={x(15)} y={y(52)} class="map-label">REGION 1</text>
-		<text x={x(-100)} y={y(45)} class="map-label">REGION 2</text>
-		<text x={x(105)} y={y(35)} class="map-label">REGION 3</text>
-		<text x={x(-100)} y={y(58)} class="map-sub">Canada</text>
+		<path d={LAND_PATH} class="coast" style="stroke-width:{Math.max(0.35, scale)}" />
+		{#if drilled}
+			{#each COUNTRIES as shape (shape.name)}
+				<path
+					d={shape.path}
+					class="country"
+					class:selected={selectedCountry?.name === shape.name}
+					class:in-region={shape.region === selected}
+					style="stroke-width:{Math.max(0.3, 0.8 * scale)}"
+					onclick={() => selectCountry(shape)}
+					role="button"
+					tabindex="-1"
+					aria-label="Select {shape.name}"
+					onkeydown={(e) => e.key === 'Enter' && selectCountry(shape)}
+				>
+					<title>{shape.name} — ITU Region {shape.region}</title>
+				</path>
+			{/each}
+			{#each COUNTRIES.filter((c) => c.region === selected && c.area > 260) as shape (shape.name)}
+				<text
+					x={shape.label[0]}
+					y={shape.label[1]}
+					class="country-label"
+					style="font-size:{Math.max(7, 13 * scale)}px"
+				>
+					{shape.name}
+				</text>
+			{/each}
+		{/if}
+		{#if !drilled}
+			<text x={x(15)} y={y(52)} class="map-label">REGION 1</text>
+			<text x={x(-100)} y={y(45)} class="map-label">REGION 2</text>
+			<text x={x(105)} y={y(35)} class="map-label">REGION 3</text>
+			<text x={x(-100)} y={y(58)} class="map-sub">Canada</text>
+		{/if}
 		<!-- station pins -->
 		{#each visiblePins as pin (pin.key)}
 			{#if selectedPinKey === pin.key}
-				<circle cx={x(pin.longitude)} cy={y(pin.latitude)} r="9" class="pin-pulse" />
-				<circle cx={x(pin.longitude)} cy={y(pin.latitude)} r="9" class="pin-ring" />
+				<circle cx={x(pin.longitude)} cy={y(pin.latitude)} r={9 * scale} class="pin-pulse" />
+				<circle cx={x(pin.longitude)} cy={y(pin.latitude)} r={9 * scale} class="pin-ring" />
 			{/if}
 			<circle
 				cx={x(pin.longitude)}
 				cy={y(pin.latitude)}
-				r="5"
+				r={Math.max(2.2, 5 * scale)}
 				class="pin"
 				class:selected={selectedPinKey === pin.key}
 				style="fill:{PIN_COLORS[pin.kind]}"
@@ -309,6 +415,7 @@
 		{/each}
 	</svg>
 	<div class="region-buttons">
+		<button class:active={!drilled} onclick={showWorld}>World</button>
 		{#each REGIONS as region (region.n)}
 			<button
 				class:active={selected === region.n}
@@ -337,6 +444,7 @@
 					{/each}
 					· {n.location}
 				</p>
+				{#if n.retired_as_of}<p><span class="retired-badge">Retired {n.retired_as_of}</span></p>{/if}
 				<p class="muted">
 					Approximate transmitter location: {fmtCoordinate(selectedPin.latitude, selectedPin.longitude)}
 				</p>
@@ -368,6 +476,27 @@
 		</div>
 	{/if}
 </section>
+
+{#if selectedCountry}
+	<section class="panel country-panel">
+		<button class="pin-close" onclick={() => (selectedCountry = null)} aria-label="Close country details">×</button>
+		<h2>{selectedCountry.name}{selectedCountry.code ? ` (${selectedCountry.code})` : ''}</h2>
+		<p><strong>ITU Region {selectedCountry.region}</strong>{selectedCountry.code === 'CA' ? ' — home' : ''}</p>
+		{#if seededCountry}
+			<p><strong>Regulator:</strong> {seededCountry.regulator}</p>
+			<p>{seededCountry.notes}</p>
+			{#if seededCountry.reference_url}
+				<p><a href={seededCountry.reference_url} target="_blank" rel="noreferrer">Allocation / regulator reference ↗</a></p>
+			{/if}
+		{:else}
+			<p class="muted">
+				No seeded country notes yet — borders and region only. Add a row to
+				<span class="mono">data/countries.csv</span> (or the user overlay) with regulator,
+				reference link and allocation differences, then reload from Settings.
+			</p>
+		{/if}
+	</section>
+{/if}
 
 <section class="panel detail" style="border-color:{current.color}">
 	<h2>{current.name}{current.n === 2 ? ' — home' : ''}</h2>
@@ -514,6 +643,34 @@
 			opacity: 0;
 		}
 	}
+	.country {
+		fill: transparent;
+		stroke: #54749e;
+		stroke-opacity: 0.55;
+		cursor: pointer;
+	}
+	.country:hover {
+		fill: rgba(148, 197, 255, 0.18);
+	}
+	.country.in-region {
+		stroke-opacity: 0.9;
+	}
+	.country.selected {
+		fill: rgba(34, 211, 238, 0.35);
+		stroke: #a5f3fc;
+		stroke-opacity: 1;
+	}
+	.country-label {
+		fill: #cbd5e1;
+		text-anchor: middle;
+		pointer-events: none;
+		font-family: var(--mono);
+		letter-spacing: 0.04em;
+	}
+	.country-panel {
+		position: relative;
+		margin-top: 1rem;
+	}
 	.region-buttons {
 		display: flex;
 		gap: 0.6rem;
@@ -528,6 +685,12 @@
 		border-radius: 8px;
 		padding: 0.9rem 1rem;
 		background: var(--panel, #0b1220);
+	}
+	.retired-badge {
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		padding: 0.05rem 0.5rem;
+		font-size: 0.85em;
 	}
 	.pin-card h3 {
 		margin: 0 2rem 0.4rem 0;
