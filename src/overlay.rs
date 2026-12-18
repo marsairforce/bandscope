@@ -152,6 +152,15 @@ pub const COLLECTIONS: &[CollectionDef] = &[
         ],
         embedded: include_str!("../data/repeaters.csv"),
     },
+    CollectionDef {
+        name: "glossary",
+        table: "glossary",
+        file: "glossary.csv",
+        key: "slug",
+        sort_column: "slug",
+        columns: &["slug", "term", "category", "definition", "see_also"],
+        embedded: include_str!("../data/glossary.csv"),
+    },
 ];
 
 pub fn collection(name: &str) -> Option<&'static CollectionDef> {
@@ -610,6 +619,19 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
                 ]));
             }
         }
+        "glossary" => {
+            let db = sqlx::query_as::<_, (String, String, String, String, String, String, i64, i64)>(
+                "SELECT slug, term, category, definition, see_also, source, locked, deleted FROM glossary",
+            ).fetch_all(pool).await?;
+            for (slug, term, category, definition, see_also, source, locked, deleted) in db {
+                rows.push(BTreeMap::from([
+                    ("slug".into(), slug), ("term".into(), term),
+                    ("category".into(), category), ("definition".into(), definition),
+                    ("see_also".into(), see_also), ("_source".into(), source),
+                    ("_locked".into(), locked.to_string()), ("_deleted".into(), deleted.to_string()),
+                ]));
+            }
+        }
         "references" => {
             let db = sqlx::query_as::<_, (String, String, String, String, String, String, String, i64, i64)>(
                 "SELECT slug, title, publisher, url, authority, last_checked, source, locked, deleted FROM external_references",
@@ -698,6 +720,13 @@ pub async fn replace_db_rows(
                     .bind(get_opt_f64(row, "latitude")).bind(get_opt_f64(row, "longitude"))
                     .bind(get(row, "sponsor")).bind(get(row, "notes"))
                     .bind({ let v = get(row, "retired_as_of").trim(); if v.is_empty() { None } else { Some(v.to_string()) } })
+                    .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
+            }
+            "glossary" => {
+                let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
+                sqlx::query("INSERT INTO glossary (slug, term, category, definition, see_also, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(get(row, "slug")).bind(get(row, "term")).bind(get(row, "category"))
+                    .bind(get(row, "definition")).bind(get(row, "see_also"))
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             "references" => {

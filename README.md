@@ -112,9 +112,15 @@ Your logbook rows are never touched by seeding.
   export the filtered list as a CHIRP codeplug CSV or Bandscope CSV.
   Repeaters deliberately have no map pins — VHF is local scale and the
   world map would just clutter; coordinates exist for distance/bearing.
+- `/glossary` **Glossary** — plain-language definitions for the jargon
+  the other pages use (CHIRP, codeplug, CTCSS, gridsquare, greyline…),
+  searchable, category-filtered, deep-linkable (`/glossary#chirp`), and
+  cross-linked from first mentions on working pages. Seed terms live in
+  `data/glossary.csv`; add/edit your own in Settings (definition is a
+  proper textarea), user layer via the overlay lifecycle.
 - `/settings` **Settings** — home location (label + lat/lon or Maidenhead
   grid; stored only in the local database), data collections overview
-  (row counts, origin, dirty state vs files), notable-frequency and
+  (row counts, origin, dirty state vs files), notable-frequency, glossary and
   repeater CRUD, Reload seed data with diff preview, Export
   overlay/seed, and destructive Reset.
 
@@ -127,6 +133,7 @@ Your logbook rows are never touched by seeding.
 | `GET /api/receivers` | SDR coverage presets (name, notes, ranges) |
 | `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
 | `GET /api/countries` | seeded country notes (code, region, regulator, reference_url, notes) |
+| `GET /api/glossary` | glossary terms (slug, term, category, definition, see_also); POST/PUT/DELETE/restore for Settings CRUD |
 | `GET /api/modes` | mode reference (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes) |
 | `GET /api/references` | canonical external references (slug, title, publisher, url, authority, last_checked) |
 | `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) |

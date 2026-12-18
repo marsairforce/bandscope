@@ -219,3 +219,30 @@ repeater pins is clutter, not reference (Travis's call). The map stays
 for notable transmitters and logbook entries. Home location is
 database-only state, never a file: it is personal, and files are the
 shareable layer.
+
+## 2026-12-18 — Glossary: jargon is taught where it is used
+
+**Pattern.** A reference app accumulates jargon (CHIRP, codeplug,
+CTCSS, gridsquare) faster than a learner can absorb it, and unexplained
+jargon on a working page is a bug, not a rite of passage. The glossary
+is a first-class overlay collection (seed CSV + gitignored user
+overlay, Settings CRUD with a proper definition textarea, categories,
+`see_also` slugs) with a searchable page, deep-link anchors
+(`/glossary#chirp` scrolls and highlights), and light-touch
+cross-links from the first mention of a term on working pages — plus a
+"New here?" line where a workflow needs explaining in place. Terms are
+defined for the learner Travis actually is: what it is, why it matters,
+what to do about it (the RepeaterBook entry includes how to get the
+token, not just what RepeaterBook is).
+
+**Where used.** Bandscope `feat/glossary` (47 seed terms, migration
+009, `/glossary`, Settings CRUD, links from Repeaters/Logbook/Settings).
+Periodic Lab has the same glossary shape (term/category/definition,
+Settings editing) — this is now a shared pattern across both apps, and
+the definition-textarea lesson travelled with it.
+
+**Divergence.** Cross-linking is hand-placed at first mentions, not
+automatic term-spotting in rendered text: carpet-linking every
+occurrence makes prose unreadable and links wrong senses. `see_also`
+is a semicolon slug list validated by test, not a join table — at
+glossary scale, a string and a test beat a schema.

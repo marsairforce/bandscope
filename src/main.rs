@@ -133,6 +133,45 @@ struct Country {
     deleted: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct GlossaryTerm {
+    id: i64,
+    slug: String,
+    term: String,
+    category: String,
+    definition: String,
+    /// Semicolon-separated slugs of related terms.
+    see_also: String,
+    source: String,
+    locked: i64,
+    deleted: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlossaryInput {
+    #[serde(default)]
+    slug: Option<String>,
+    term: String,
+    #[serde(default = "default_glossary_category")]
+    category: String,
+    #[serde(default)]
+    definition: String,
+    #[serde(default)]
+    see_also: String,
+}
+
+fn default_glossary_category() -> String {
+    "radio-basics".to_string()
+}
+
+const GLOSSARY_CATEGORIES: &[&str] = &[
+    "radio-basics",
+    "modes-signals",
+    "antennas-propagation",
+    "digital-software",
+    "geography",
+];
+
 #[derive(Debug, Deserialize)]
 struct NotableInput {
     #[serde(default)]
@@ -317,6 +356,166 @@ async fn list_countries(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Co
     .fetch_all(&pool)
     .await?;
     Ok(Json(rows))
+}
+
+const GLOSSARY_COLUMNS: &str =
+    "id, slug, term, category, definition, see_also, source, locked, deleted";
+
+async fn list_glossary(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<NotableQuery>,
+) -> ApiResult<Json<Vec<GlossaryTerm>>> {
+    let include_deleted = query.include_deleted.unwrap_or(0) != 0;
+    let rows = sqlx::query_as::<_, GlossaryTerm>(&format!(
+        "SELECT {GLOSSARY_COLUMNS} FROM glossary \
+         WHERE (? = 1 OR deleted = 0) ORDER BY term COLLATE NOCASE"
+    ))
+    .bind(if include_deleted { 1_i64 } else { 0 })
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+fn glossary_slug(term: &str) -> String {
+    let mut slug = String::new();
+    for c in term.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    if slug.is_empty() { "term".to_string() } else { slug }
+}
+
+fn validate_glossary(input: &GlossaryInput) -> ApiResult<()> {
+    if input.term.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "term is required".into()));
+    }
+    if input.definition.trim().is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "definition is required".into(),
+        ));
+    }
+    if !GLOSSARY_CATEGORIES.contains(&input.category.as_str()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "category must be one of: {}",
+                GLOSSARY_CATEGORIES.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn get_glossary(pool: &SqlitePool, slug: &str) -> ApiResult<GlossaryTerm> {
+    Ok(sqlx::query_as::<_, GlossaryTerm>(&format!(
+        "SELECT {GLOSSARY_COLUMNS} FROM glossary WHERE slug = ?"
+    ))
+    .bind(slug)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn create_glossary(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<GlossaryInput>,
+) -> ApiResult<(StatusCode, Json<GlossaryTerm>)> {
+    validate_glossary(&input)?;
+    let slug = input
+        .slug
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| glossary_slug(&input.term));
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM glossary WHERE slug = ?")
+        .bind(&slug)
+        .fetch_optional(&pool)
+        .await?;
+    if existing.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("slug '{slug}' already exists (restore it if tombstoned)"),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO glossary (slug, term, category, definition, see_also, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, 'user', 0, 0)",
+    )
+    .bind(&slug)
+    .bind(&input.term)
+    .bind(&input.category)
+    .bind(&input.definition)
+    .bind(&input.see_also)
+    .execute(&pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(get_glossary(&pool, &slug).await?)))
+}
+
+async fn update_glossary(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+    Json(input): Json<GlossaryInput>,
+) -> ApiResult<Json<GlossaryTerm>> {
+    validate_glossary(&input)?;
+    // Slug is identity (deep links point at it): immutable. Editing a
+    // seed term flips origin to the user layer, seed row untouched.
+    let result = sqlx::query(
+        "UPDATE glossary SET term = ?, category = ?, definition = ?, see_also = ?, \
+           source = 'user', deleted = 0 WHERE slug = ?",
+    )
+    .bind(&input.term)
+    .bind(&input.category)
+    .bind(&input.definition)
+    .bind(&input.see_also)
+    .bind(&slug)
+    .execute(&pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "glossary term not found".into()));
+    }
+    Ok(Json(get_glossary(&pool, &slug).await?))
+}
+
+async fn delete_glossary(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let row = get_glossary(&pool, &slug).await?;
+    if row.deleted != 0 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let def = overlay::collection("glossary").unwrap();
+    let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
+        sqlx::query("UPDATE glossary SET deleted = 1, source = 'user' WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM glossary WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_glossary(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<GlossaryTerm>> {
+    let result = sqlx::query("UPDATE glossary SET deleted = 0, source = 'user' WHERE slug = ?")
+        .bind(&slug)
+        .execute(&pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "glossary term not found".into()));
+    }
+    Ok(Json(get_glossary(&pool, &slug).await?))
 }
 
 const NOTABLE_COLUMNS: &str = "id, slug, name, freq_hz, mode, category, location, description, \
@@ -1873,6 +2072,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/modes", get(list_modes))
         .route("/api/references", get(list_references))
         .route("/api/countries", get(list_countries))
+        .route("/api/glossary", get(list_glossary).post(create_glossary))
+        .route(
+            "/api/glossary/{slug}",
+            put(update_glossary).delete(delete_glossary),
+        )
+        .route("/api/glossary/{slug}/restore", post(restore_glossary))
         .route("/api/notable", get(list_notable).post(create_notable))
         .route(
             "/api/notable/{slug}",
@@ -2059,7 +2264,7 @@ mod tests {
 
         // First run loads everything.
         let loaded = overlay::seed_if_empty(&pool, &dir).await.unwrap();
-        assert_eq!(loaded.len(), 7);
+        assert_eq!(loaded.len(), 8); // incl. glossary
         let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
         assert_eq!(rows.len(), 34);
 
@@ -2132,6 +2337,35 @@ mod tests {
         }
         let ca = countries.iter().find(|c| c["code"] == "CA").unwrap();
         assert_eq!(ca["region"], "2");
+    }
+
+    #[test]
+    fn glossary_seed_sane() {
+        let def = overlay::collection("glossary").unwrap();
+        let rows = overlay::parse_csv(def.embedded, def).unwrap();
+        assert!(rows.len() >= 40, "{}", rows.len());
+        let slugs: std::collections::HashSet<&str> =
+            rows.iter().map(|r| r["slug"].as_str()).collect();
+        assert_eq!(slugs.len(), rows.len(), "duplicate glossary slug");
+        for r in &rows {
+            assert!(!r["term"].is_empty() && r["definition"].len() > 80, "{}", r["slug"]);
+            assert!(
+                GLOSSARY_CATEGORIES.contains(&r["category"].as_str()),
+                "{}: {}",
+                r["slug"],
+                r["category"]
+            );
+            for other in r["see_also"].split(';').filter(|s| !s.is_empty()) {
+                assert!(slugs.contains(other), "{} -> {other}", r["slug"]);
+            }
+        }
+        // The jargon that prompted the glossary must be in it.
+        for slug in ["chirp", "repeaterbook", "codeplug", "ctcss"] {
+            assert!(slugs.contains(slug), "{slug}");
+        }
+        let rb = rows.iter().find(|r| r["slug"] == "repeaterbook").unwrap();
+        assert!(rb["definition"].contains("REPEATERBOOK_TOKEN"));
+        assert!(rb["definition"].contains("token_request.php"));
     }
 
     #[test]

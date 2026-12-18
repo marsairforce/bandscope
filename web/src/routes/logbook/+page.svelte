@@ -63,8 +63,9 @@
 
 <h1>Station Logbook</h1>
 <p class="muted">
-	Every signal you've heard and bothered to write down. Export as CSV for spreadsheets or ADIF for
-	ham logbook software.
+	Every signal you've heard and bothered to write down. Export as CSV for spreadsheets or <a href="/glossary#adif">ADIF</a> for
+	ham <a href="/glossary#logbook">logbook</a> software. Coordinates export as a
+	<a href="/glossary#maidenhead">Maidenhead gridsquare</a> in ADIF.
 </p>
 
 <div class="toolbar">

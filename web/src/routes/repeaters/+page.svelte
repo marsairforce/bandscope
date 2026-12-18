@@ -149,11 +149,24 @@
 
 <h1>Repeaters</h1>
 <p class="muted">
-	2 m / 70 cm repeaters are horribly local, so this list is <em>yours</em>: imported from a
-	CHIRP/Bandscope CSV or fetched with your own RepeaterBook token
+	2 m / 70 cm <a href="/glossary#repeater">repeaters</a> are horribly local, so this list is
+	<em>yours</em>: imported from a <a href="/glossary#chirp">CHIRP</a>/Bandscope CSV or fetched
+	with your own <a href="/glossary#repeaterbook">RepeaterBook</a> token
 	(<span class="mono">bandscope fetch repeaters</span>) into the gitignored overlay — directory
 	data is never bundled with the app. Coordinates give distance and bearing from home; repeaters
 	deliberately have no map pins (VHF scale would just clutter the world map).
+</p>
+<p class="muted small">
+	<strong>New here?</strong>
+	<strong>Import</strong> loads a CSV file of repeaters (Bandscope format, or
+	<a href="/glossary#chirp">CHIRP</a> format from the radio-programming software).
+	<strong>Export</strong> writes the filtered list back out — as a CHIRP
+	<a href="/glossary#codeplug">codeplug</a> CSV to program a handheld, or Bandscope CSV to
+	share. <strong>Fetch</strong> downloads your area from
+	<a href="/glossary#repeaterbook">RepeaterBook</a> using your own free API token (the glossary
+	entry walks through getting one). Unfamiliar words elsewhere — <a href="/glossary#ctcss">CTCSS
+	tone</a>, <a href="/glossary#offset">offset</a>, <a href="/glossary#maidenhead">gridsquare</a>
+	— are all in the <a href="/glossary">Glossary</a>.
 </p>
 
 {#if loadError}<p class="error">{loadError}</p>{/if}
@@ -239,14 +252,14 @@
 	{#if repeaters.length === 0}
 		<p class="muted">
 			No repeaters yet. Import a CSV above, add one in
-			<a href="/settings">Settings</a>, or fetch your area with your own RepeaterBook token:
+			<a href="/settings">Settings</a>, or fetch your area with your own <a href="/glossary#repeaterbook">RepeaterBook</a> token:
 			<span class="mono">REPEATERBOOK_TOKEN=… bandscope fetch repeaters --country=Canada --state=Ontario</span>
 		</p>
 	{:else}
 		<table>
 			<thead>
 				<tr>
-					<th>Callsign</th><th>Output</th><th>Offset / Input</th><th>Tone</th><th>Mode</th>
+					<th>Callsign</th><th>Output</th><th><a href="/glossary#offset">Offset</a> / Input</th><th><a href="/glossary#ctcss">Tone</a></th><th>Mode</th>
 					<th>City</th><th>Band</th><th>Distance from home</th><th></th>
 				</tr>
 			</thead>
