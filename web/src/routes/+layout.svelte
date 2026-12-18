@@ -9,9 +9,9 @@
 		{ href: '/', label: 'Spectrum Explorer' },
 		{ href: '/guide', label: 'Shortwave Guide' },
 		{ href: '/bands', label: 'Band Reference' },
-		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/modes', label: 'Modes' },
 		{ href: '/regions', label: 'Regions' },
+		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/settings', label: 'Settings' }
 	];
 
