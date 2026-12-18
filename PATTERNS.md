@@ -282,3 +282,32 @@ collections: the rows share shape (code/meaning/detail) and lifecycle,
 and sub-tabs are a view concern. Morse timing logic is specified and
 unit-tested in Rust (`morse_units`, PARIS) and mirrored in the
 frontend player, rather than duplicated untested.
+
+## 2026-12-18 — Propagation guidance: rules of thumb + live indices, offline-first
+
+**Pattern.** "Which bands now?" is answered in layers, each labelled
+with its confidence. (1) Curated day/night ratings
+(poor/fair/good/excellent + a guidance sentence) live in the seed CSV
+under the overlay lifecycle — rules of thumb a learner can edit, not
+predictions. (2) Local solar geometry (elevation, sunrise/sunset,
+greyline within an hour) is computed from the home location with
+NOAA formulae, unit-tested against known places; without a home
+location it estimates from the browser timezone and says so.
+(3) Long-term context is bundled data: the WDC-SILSO monthly sunspot
+series (1749–present, CC BY-NC 4.0, credited in the file header and
+UI), charted as inline SVG with a 13-month smoothed line and the
+current cycle highlighted; `fetch sunspots` refreshes the file.
+(4) Current conditions (SFI, SSN, Kp, rolling A) are fetched
+server-side from NOAA SWPC public JSON, cached 15 minutes, served
+stale-and-flagged when offline, and interpreted in plain language —
+indices without interpretation are jargon. The section lives at the
+top of the Shortwave Guide rather than a new tab: nav is full, and
+propagation is the Guide's first question. Band Reference links to it.
+
+**Where used.** Bandscope `feat/propagation` (Guide propagation
+section, Good-now/Day/Night band filters, migration 012 ratings,
+`data/sunspots.csv`, `/api/propagation` + `/api/propagation/solar`).
+
+**Divergence.** No VOACAP-style path prediction: ratings + indices +
+greyline teach the rhythm without pretending to model a path. A-index
+is a rolling 24 h mean of NOAA a-running values, labelled as such.

@@ -68,8 +68,14 @@ Your logbook rows are never touched by seeding.
   frequency (plus nearby ones) are described below the spectrum, logged
   signals appear as markers, and **+ Log VFO Signal** opens the log form
   prefilled with the VFO frequency, mode and receiver.
-- `/guide` **Shortwave Guide** — shortwave broadcast meter-band tiles
-  (120 m–11 m, including 75 m; click one to open the Spectrum Explorer
+- `/guide` **Shortwave Guide** — opens with **Propagation & space
+  weather**: local day/night/greyline from your home location (or a
+  timezone estimate), current NOAA SWPC indices (SFI, sunspot number,
+  Kp, A-index) with plain-language interpretation, and a sunspot-cycle
+  chart (1749–present, Cycle 25 highlighted) from bundled WDC-SILSO
+  data. Then shortwave broadcast meter-band tiles
+  (120 m–11 m, including 75 m; day/night ratings, **Good now** filter
+  and highlighting; click one to open the Spectrum Explorer
   zoomed to that band), a filterable list of notable listening frequencies
   (time stations, FT8/WSPR watering holes, NAVTEX, weather satellites,
   beacons…) with **Tune Scope** and **+ Log Heard** actions — and a
@@ -146,7 +152,9 @@ Your logbook rows are never touched by seeding.
 | `GET /api/health` | `{ "status": "ok", ... }` |
 | `GET /api/allocations` | curated allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region) |
 | `GET /api/receivers` | SDR coverage presets (name, notes, ranges) |
-| `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
+| `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, note, day/night ratings, propagation note) |
+| `GET /api/propagation` | bundled SILSO sunspot history + current NOAA SWPC indices (SFI, SSN, Kp, rolling A), cached 15 min, stale-flagged offline |
+| `GET /api/propagation/solar?latitude=&longitude=[&at_unix=]` | solar elevation/azimuth, day/night/greyline phase, sunrise/sunset for a place and time |
 | `GET /api/countries` | seeded country notes (code, region, regulator, reference_url, notes) |
 | `GET /api/glossary` | glossary terms (slug, term, category, definition, see_also); POST/PUT/DELETE/restore for Settings CRUD |
 | `GET /api/modes` | mode reference (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes) |
@@ -264,7 +272,12 @@ not exist). Think union filesystem with copy-on-write:
   GitHub so others benefit from the improved data.
 - **`bandscope check`** prints the DB-vs-files diff and exits non-zero
   if anything differs. All CLI verbs accept `--only=<collection>`.
-- **`bandscope fetch repeaters`** is the one network verb: see below.
+- **Network verbs:** `bandscope fetch repeaters` (see below) and
+  `bandscope fetch sunspots`, which refreshes `data/sunspots.csv` from
+  WDC-SILSO (monthly sunspot number v2.0, CC BY-NC 4.0, credited in
+  the file header). Current space-weather indices are fetched
+  server-side from NOAA SWPC public JSON and cached; offline, the
+  Guide still shows the bundled history and says the indices are stale.
 - Keys are identity: never recycle a slug/name; renaming is
   delete-plus-add. If a seed row changes upstream underneath your
   override, Reload's preview shows it as an update and your override
@@ -355,7 +368,7 @@ docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to 
 
 - CRUD/settings for the remaining collections (allocations, receivers,
   meter bands) on the same overlay lifecycle as notable frequencies.
-- Propagation hints per band (day/night/season) and a grey-line indicator.
+- Seasonal propagation hints per band (day/night ratings and greyline shipped).
 - Logbook statistics: bands/modes heard, first-heard dates, map of grids.
 - Receiver control integration (rigctld / SDR software links) so clicking
   the spectrum tunes real hardware.

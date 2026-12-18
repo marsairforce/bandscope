@@ -1,14 +1,14 @@
-name,freq_low_hz,freq_high_hz,mode,note
-120m,2300000,2495000,AM,Near-vertical-incidence skywave; regional coverage after dark.
-90m,3200000,3400000,AM,"Nighttime skywave and NVIS, mostly tropical stations."
-75m,3900000,4000000,AM,Evening regional band; overlaps the top of 80 m amateur in Region 2.
-60m,4750000,5060000,AM,"Nighttime and twilight skywave, tropical broadcasters."
-49m,5900000,6200000,AM,Strong regional and transoceanic signals after dark.
-41m,7200000,7450000,AM,Strong evening and nighttime broadcast band.
-31m,9400000,9900000,AM,Bridges daytime and nighttime; the prime evening band.
-25m,11600000,12100000,AM,Peak daytime through late evening paths.
-22m,13570000,13870000,AM,Daylight and early-evening F2 propagation.
-19m,15100000,15800000,AM,Peak daytime F2 propagation.
-16m,17480000,17900000,AM,Opens strongly in daylight when the Sun cooperates.
-13m,21450000,21850000,AM,Daytime solar-peak DX.
-11m,25670000,26100000,AM,Daytime F2 and sporadic-E.
+name,freq_low_hz,freq_high_hz,mode,note,day_rating,night_rating,propagation_note
+120m,2300000,2495000,AM,Near-vertical-incidence skywave; regional coverage after dark.,poor,excellent,After dark and around twilight; daytime D-layer absorption usually kills it.
+90m,3200000,3400000,AM,"Nighttime skywave and NVIS, mostly tropical stations.",poor,excellent,"A night/twilight regional band, especially toward the tropics."
+75m,3900000,4000000,AM,Evening regional band; overlaps the top of 80 m amateur in Region 2.,poor,excellent,Evening into night; regional paths strengthen as absorption fades.
+60m,4750000,5060000,AM,"Nighttime and twilight skywave, tropical broadcasters.",fair,excellent,Twilight and night are best; some daytime regional coverage.
+49m,5900000,6200000,AM,Strong regional and transoceanic signals after dark.,fair,excellent,Evening and night carry farthest; daytime is mostly regional.
+41m,7200000,7450000,AM,Strong evening and nighttime broadcast band.,fair,excellent,Strong after sunset and through the night; useful regionally by day.
+31m,9400000,9900000,AM,Bridges daytime and nighttime; the prime evening band.,good,excellent,The bridge band: good by day and often prime in the evening.
+25m,11600000,12100000,AM,Peak daytime through late evening paths.,excellent,good,Daytime through late evening; can remain useful after dark when solar activity is high.
+22m,13570000,13870000,AM,Daylight and early-evening F2 propagation.,excellent,fair,Daylight and early evening; fades after sunset unless conditions are exceptional.
+19m,15100000,15800000,AM,Peak daytime F2 propagation.,excellent,fair,A daytime F2 band; usually closes or weakens at night.
+16m,17480000,17900000,AM,Opens strongly in daylight when the Sun cooperates.,excellent,poor,Daytime and solar-dependent; rarely a night band.
+13m,21450000,21850000,AM,Daytime solar-peak DX.,excellent,poor,Daytime near solar maximum; usually closed at night.
+11m,25670000,26100000,AM,Daytime F2 and sporadic-E.,good,poor,"Daytime F2 near solar maximum, plus unpredictable sporadic-E; poor at night."

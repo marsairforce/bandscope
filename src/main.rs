@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 
 mod overlay;
+mod propagation;
 
 // ---------- models ----------
 
@@ -62,6 +63,10 @@ struct ShortwaveBand {
     freq_high_hz: f64,
     mode: String,
     note: String,
+    /// Rule-of-thumb character: poor | fair | good | excellent.
+    day_rating: String,
+    night_rating: String,
+    propagation_note: String,
     source: String,
     deleted: i64,
 }
@@ -372,12 +377,35 @@ async fn list_shortwave_bands(
     State(pool): State<SqlitePool>,
 ) -> ApiResult<Json<Vec<ShortwaveBand>>> {
     let rows = sqlx::query_as::<_, ShortwaveBand>(
-        "SELECT id, name, freq_low_hz, freq_high_hz, mode, note, source, deleted \
-         FROM shortwave_bands WHERE deleted = 0 ORDER BY freq_low_hz",
+        "SELECT id, name, freq_low_hz, freq_high_hz, mode, note, day_rating, night_rating, \
+         propagation_note, source, deleted FROM shortwave_bands WHERE deleted = 0 ORDER BY freq_low_hz",
     )
     .fetch_all(&pool)
     .await?;
     Ok(Json(rows))
+}
+
+async fn propagation_report() -> Json<propagation::PropagationReport> {
+    Json(propagation::report(&overlay::data_dir()).await)
+}
+
+#[derive(Debug, Deserialize)]
+struct SolarQuery {
+    latitude: f64,
+    longitude: f64,
+    at_unix: Option<i64>,
+}
+
+async fn propagation_solar(
+    Query(query): Query<SolarQuery>,
+) -> ApiResult<Json<propagation::SolarState>> {
+    validate_coordinates(Some(query.latitude), Some(query.longitude))?;
+    let at = query.at_unix.unwrap_or_else(overlay::now_unix);
+    Ok(Json(propagation::solar_state(
+        at,
+        query.latitude,
+        query.longitude,
+    )))
 }
 
 async fn list_modes(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Mode>>> {
@@ -2354,10 +2382,13 @@ async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
         None => overlay::COLLECTIONS.iter().collect(),
     };
     if args[0] == "fetch" {
-        if args.get(1).map(|s| s.as_str()) != Some("repeaters") {
-            anyhow::bail!("usage: bandscope fetch repeaters [--country=Canada] [--state=Ontario]");
-        }
-        return fetch_repeaters_cli(&pool, &args[2..]).await;
+        return match args.get(1).map(|s| s.as_str()) {
+            Some("repeaters") => fetch_repeaters_cli(&pool, &args[2..]).await,
+            Some("sunspots") => propagation::fetch_sunspots_cli(&dir).await,
+            _ => anyhow::bail!(
+                "usage: bandscope fetch repeaters [--country=Canada] [--state=Ontario] | bandscope fetch sunspots"
+            ),
+        };
     }
     match args[0].as_str() {
         "seed" => {
@@ -2406,6 +2437,7 @@ async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
         "help" | "--help" | "-h" => {
             println!("usage: bandscope [seed|check|export [--overlay|--seed]|apply-overlay] [--only=<collection>]");
             println!("       bandscope fetch repeaters [--country=Canada] [--state=Ontario]   (needs REPEATERBOOK_TOKEN)");
+            println!("       bandscope fetch sunspots   (refresh data/sunspots.csv from WDC-SILSO)");
             println!("       bandscope            serve the API");
             Ok(0)
         }
@@ -2439,6 +2471,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/allocations", get(list_allocations))
         .route("/api/receivers", get(list_receivers))
         .route("/api/shortwave-bands", get(list_shortwave_bands))
+        .route("/api/propagation", get(propagation_report))
+        .route("/api/propagation/solar", get(propagation_solar))
         .route("/api/modes", get(list_modes))
         .route("/api/references", get(list_references).post(create_reference))
         .route(
@@ -2583,6 +2617,15 @@ mod tests {
         let allocations = overlay::parse_csv(alloc_def.embedded, alloc_def).unwrap();
         for b in &bands {
             assert!(!b["note"].is_empty(), "{}", b["name"]);
+            for col in ["day_rating", "night_rating"] {
+                assert!(
+                    ["poor", "fair", "good", "excellent"].contains(&b[col].as_str()),
+                    "{} {col}={}",
+                    b["name"],
+                    b[col]
+                );
+            }
+            assert!(!b["propagation_note"].is_empty(), "{}", b["name"]);
             let alloc = allocations
                 .iter()
                 .find(|a| {
@@ -2754,7 +2797,7 @@ mod tests {
             }
         }
         // The jargon that prompted the glossary must be in it.
-        for slug in ["chirp", "repeaterbook", "codeplug", "ctcss"] {
+        for slug in ["chirp", "repeaterbook", "codeplug", "ctcss", "sunspot-cycle", "solar-flux-index", "k-index", "a-index", "greyline", "muf"] {
             assert!(slugs.contains(slug), "{slug}");
         }
         let rb = rows.iter().find(|r| r["slug"] == "repeaterbook").unwrap();
