@@ -1,27 +1,37 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import {
+		GLOSSARY_CATEGORIES,
 		NOTABLE_CATEGORIES,
 		clearHome,
+		createGlossary,
 		createNotable,
 		createRepeater,
+		deleteGlossary,
 		deleteNotable,
 		deleteRepeater,
 		fetchCollections,
+		fetchGlossary,
 		fetchHome,
 		fetchNotable,
 		fetchRepeaters,
+		glossaryCategoryLabel,
 		notableCategoryLabel,
+		restoreGlossary,
 		restoreNotable,
 		restoreRepeater,
 		setHome,
 		settingsExport,
 		settingsReload,
 		settingsReset,
+		updateGlossary,
 		updateNotable,
 		updateRepeater,
 		type CollectionDiff,
 		type CollectionStatus,
+		type GlossaryCategory,
+		type GlossaryInput,
+		type GlossaryTerm,
 		type HomeLocation,
 		type NotableCategory,
 		type NotableFrequency,
@@ -33,6 +43,9 @@
 	let collections = $state<CollectionStatus[]>([]);
 	let notable = $state<NotableFrequency[]>([]);
 	let repeaters = $state<Repeater[]>([]);
+	let glossary = $state<GlossaryTerm[]>([]);
+	let editingTerm = $state<string | null>(null);
+	let termForm = $state<GlossaryInput>(blankTermForm());
 	let home = $state<HomeLocation | null>(null);
 	let homeForm = $state({ label: '', latitude: null as number | null, longitude: null as number | null, grid: '' });
 	let editingRepeater = $state<string | null>(null);
@@ -81,11 +94,16 @@
 		};
 	}
 
+	function blankTermForm(): GlossaryInput {
+		return { slug: '', term: '', category: 'radio-basics' as GlossaryCategory, definition: '', see_also: '' };
+	}
+
 	async function refresh() {
-		[collections, notable, repeaters, home] = await Promise.all([
+		[collections, notable, repeaters, glossary, home] = await Promise.all([
 			fetchCollections(),
 			fetchNotable(true),
 			fetchRepeaters(true),
+			fetchGlossary(true),
 			fetchHome()
 		]);
 		if (home) {
@@ -136,6 +154,42 @@
 			const updated = await updateRepeater(editingRepeater!, repeaterForm);
 			editingRepeater = null;
 			return `Saved repeater ${updated.callsign}.`;
+		});
+	}
+
+	function startEditTerm(t: GlossaryTerm) {
+		editingTerm = t.slug;
+		termForm = {
+			slug: t.slug,
+			term: t.term,
+			category: t.category,
+			definition: t.definition,
+			see_also: t.see_also
+		};
+	}
+
+	async function saveTerm() {
+		await run(async () => {
+			if (editingTerm === 'new') {
+				const created = await createGlossary(termForm);
+				editingTerm = null;
+				return `Added glossary term "${created.term}" to the user layer. Export the overlay to persist it to a file.`;
+			}
+			const updated = await updateGlossary(editingTerm!, termForm);
+			editingTerm = null;
+			return `Saved "${updated.term}" (copy-on-write: seed row untouched, your wording is in the user layer).`;
+		});
+	}
+
+	async function removeTerm(t: GlossaryTerm) {
+		const msg =
+			t.source === 'seed'
+				? `Delete "${t.term}"? It will be tombstoned in the user layer; the seed row stays in the seed file and can be restored.`
+				: `Delete "${t.term}"?`;
+		if (!confirm(msg)) return;
+		await run(async () => {
+			await deleteGlossary(t.slug);
+			return `Deleted ${t.term}.`;
 		});
 	}
 
@@ -264,7 +318,7 @@
 	<p class="muted small">
 		Where "local" is: distance, bearing, nearest-first sorting and the radius filter on the
 		Repeaters page compute from here. Stored only in the local database — never in seed or
-		overlay files. Give latitude/longitude, or a Maidenhead grid (its centre is used).
+		overlay files. Give latitude/longitude, or a <a href="/glossary#maidenhead">Maidenhead grid</a> (its centre is used).
 	</p>
 	<form
 		class="edit-form"
@@ -282,7 +336,7 @@
 			Longitude
 			<input type="number" step="any" min="-180" max="180" bind:value={homeForm.longitude} placeholder="-75.6972" />
 		</label>
-		<label>Maidenhead grid <input bind:value={homeForm.grid} placeholder="FN25ch" /></label>
+		<label><a href="/glossary#maidenhead">Maidenhead grid</a> <input bind:value={homeForm.grid} placeholder="FN25ch" /></label>
 		<div class="wide">
 			<button class="primary" disabled={busy} type="submit">Save home</button>
 			{#if home}
@@ -467,6 +521,98 @@
 
 <section class="panel">
 	<div class="head">
+		<h2>Glossary</h2>
+		<button
+			class="primary"
+			disabled={busy}
+			onclick={() => {
+				editingTerm = 'new';
+				termForm = blankTermForm();
+			}}>Add term</button
+		>
+	</div>
+	<p class="muted small">
+		Plain-language definitions for the jargon the other pages use, shown on the
+		<a href="/glossary">Glossary page</a> and linked from where the words first appear.
+		Editing a seed term is copy-on-write into the user layer.
+	</p>
+
+	{#if editingTerm}
+		<form
+			class="edit-form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				saveTerm();
+			}}
+		>
+			<label>Term <input bind:value={termForm.term} required placeholder="CHIRP" /></label>
+			<label>
+				Slug
+				<input bind:value={termForm.slug} disabled={editingTerm !== 'new'} placeholder="auto from term" />
+			</label>
+			<label>
+				Category
+				<select bind:value={termForm.category}>
+					{#each GLOSSARY_CATEGORIES as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
+				</select>
+			</label>
+			<label class="wide">
+				Definition
+				<textarea bind:value={termForm.definition} rows="5" required placeholder="Plain language, 2–4 sentences: what it is, why it matters, what to do about it."></textarea>
+			</label>
+			<label class="wide">
+				See also (slugs, semicolon-separated)
+				<input bind:value={termForm.see_also} placeholder="codeplug;repeater" />
+			</label>
+			<div class="wide">
+				<button class="primary" disabled={busy} type="submit">Save</button>
+				<button disabled={busy} type="button" onclick={() => (editingTerm = null)}>Cancel</button>
+			</div>
+		</form>
+	{/if}
+
+	<table>
+		<thead>
+			<tr><th>Term</th><th>Category</th><th>Origin</th><th></th></tr>
+		</thead>
+		<tbody>
+			{#each glossary as t (t.slug)}
+				<tr class:tombstoned={t.deleted !== 0}>
+					<td>
+						<a href="/glossary#{t.slug}">{t.term}</a>
+						<br /><span class="muted small">{t.definition.slice(0, 90)}…</span>
+					</td>
+					<td>{glossaryCategoryLabel(t.category)}</td>
+					<td>
+						{#if t.deleted !== 0}
+							<span class="badge tomb">tombstoned</span>
+						{:else}
+							<span class="badge {t.source}">{t.source}</span>
+						{/if}
+					</td>
+					<td class="actions">
+						{#if t.deleted !== 0}
+							<button
+								disabled={busy}
+								onclick={() =>
+									run(async () => {
+										await restoreGlossary(t.slug);
+										return `Restored ${t.term}.`;
+									})}>Restore</button
+							>
+						{:else}
+							<button disabled={busy} onclick={() => startEditTerm(t)}>Edit</button>
+							<button class="danger" disabled={busy} onclick={() => removeTerm(t)}>Delete</button>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+</section>
+
+<section class="panel">
+	<div class="head">
 		<h2>Repeaters</h2>
 		<button
 			class="primary"
@@ -479,7 +625,7 @@
 	</div>
 	<p class="muted small">
 		User-layer only: the seed file ships empty because repeater directory data may not be
-		bundled or redistributed. Import CSV/CHIRP on the <a href="/repeaters">Repeaters page</a>,
+		bundled or redistributed. Import CSV/<a href="/glossary#chirp">CHIRP</a> on the <a href="/repeaters">Repeaters page</a>,
 		or fetch with your own token:
 		<span class="mono">REPEATERBOOK_TOKEN=… bandscope fetch repeaters --country=Canada --state=Ontario</span>
 	</p>
@@ -499,7 +645,7 @@
 			</label>
 			<label>Output frequency (Hz) <input type="number" step="any" bind:value={repeaterForm.output_freq_hz} required placeholder="146940000" /></label>
 			<label>Offset (Hz, signed) <input type="number" step="any" bind:value={repeaterForm.offset_hz} placeholder="-600000" /></label>
-			<label>CTCSS tone (Hz, optional) <input type="number" step="any" bind:value={repeaterForm.tone_hz} placeholder="114.8" /></label>
+			<label><a href="/glossary#ctcss">CTCSS tone</a> (Hz, optional) <input type="number" step="any" bind:value={repeaterForm.tone_hz} placeholder="114.8" /></label>
 			<label>Mode <input bind:value={repeaterForm.mode} placeholder="FM, DMR, D-STAR, C4FM…" /></label>
 			<label>City <input bind:value={repeaterForm.city} /></label>
 			<label>Province / State <input bind:value={repeaterForm.province_state} /></label>

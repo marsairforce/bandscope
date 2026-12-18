@@ -98,6 +98,40 @@ export interface Country {
 	deleted: number;
 }
 
+export type GlossaryCategory =
+	| 'radio-basics'
+	| 'modes-signals'
+	| 'antennas-propagation'
+	| 'digital-software'
+	| 'geography';
+
+export const GLOSSARY_CATEGORIES: { id: GlossaryCategory; label: string }[] = [
+	{ id: 'radio-basics', label: 'Radio basics' },
+	{ id: 'modes-signals', label: 'Modes & signals' },
+	{ id: 'antennas-propagation', label: 'Antennas & propagation' },
+	{ id: 'digital-software', label: 'Digital & software' },
+	{ id: 'geography', label: 'Geography' }
+];
+
+export function glossaryCategoryLabel(category: string): string {
+	return GLOSSARY_CATEGORIES.find((c) => c.id === category)?.label ?? category;
+}
+
+export interface GlossaryTerm {
+	id: number;
+	slug: string;
+	term: string;
+	category: GlossaryCategory;
+	definition: string;
+	/** Semicolon-separated slugs of related terms. */
+	see_also: string;
+	source: string;
+	locked: number;
+	deleted: number;
+}
+
+export type GlossaryInput = Omit<GlossaryTerm, 'id' | 'source' | 'locked' | 'deleted'>;
+
 export type NotableInput = Omit<NotableFrequency, 'id' | 'source' | 'locked' | 'deleted'>;
 
 export interface HomeLocation {
@@ -223,6 +257,8 @@ export const fetchReceivers = () => getJson<Receiver[]>('/api/receivers');
 export const fetchShortwaveBands = () => getJson<ShortwaveBand[]>('/api/shortwave-bands');
 export const fetchNotable = (includeDeleted = false) =>
 	getJson<NotableFrequency[]>(`/api/notable${includeDeleted ? '?include_deleted=1' : ''}`);
+export const fetchGlossary = (includeDeleted = false) =>
+	getJson<GlossaryTerm[]>(`/api/glossary${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchModes = () => getJson<Mode[]>('/api/modes');
 export const fetchReferences = () => getJson<ExternalReference[]>('/api/references');
 export const fetchCountries = () => getJson<Country[]>('/api/countries');
@@ -263,6 +299,15 @@ export const createLog = (input: LogInput) => sendJson<LogEntry>('/api/log', 'PO
 export const updateLog = (id: number, input: LogInput) =>
 	sendJson<LogEntry>(`/api/log/${id}`, 'PUT', input);
 export const deleteLog = (id: number) => sendJson<void>(`/api/log/${id}`, 'DELETE');
+
+export const createGlossary = (input: GlossaryInput) =>
+	sendJson<GlossaryTerm>('/api/glossary', 'POST', input);
+export const updateGlossary = (slug: string, input: GlossaryInput) =>
+	sendJson<GlossaryTerm>(`/api/glossary/${encodeURIComponent(slug)}`, 'PUT', input);
+export const deleteGlossary = (slug: string) =>
+	sendJson<void>(`/api/glossary/${encodeURIComponent(slug)}`, 'DELETE');
+export const restoreGlossary = (slug: string) =>
+	sendJson<GlossaryTerm>(`/api/glossary/${encodeURIComponent(slug)}/restore`, 'POST');
 
 export const createNotable = (input: NotableInput) =>
 	sendJson<NotableFrequency>('/api/notable', 'POST', input);
