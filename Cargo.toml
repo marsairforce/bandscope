@@ -12,3 +12,6 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "mac
 dotenvy = "0.15"
 anyhow = "1"
 tower-http = { version = "0.6", features = ["cors"] }
+# fetch repeaters only (user-token RepeaterBook export); native roots
+# so corporate/home proxy CAs keep working, as in periodic-lab.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

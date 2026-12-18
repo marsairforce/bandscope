@@ -41,7 +41,8 @@ Recurring design patterns across this and sibling apps are recorded in
 
 On first run (empty tables) this migrates the database and loads the
 curated collections — allocations, SDR receiver presets, shortwave meter
-bands, notable frequencies, modes, external references — from seed CSVs in `data/`, merged with any
+bands, notable frequencies, modes, countries, external references, and your repeaters overlay
+(the repeater seed ships empty — see [Repeaters](#repeaters-and-home-location)) — from seed CSVs in `data/`, merged with any
 gitignored `*-user.csv` overlay files. After that the database is the
 working store: startup does **not** reload seed data, and edits do not
 write files. Moving data between files and database is deliberate, via
@@ -104,9 +105,18 @@ Your logbook rows are never touched by seeding.
   from the regional baseline where seeded (`data/countries.csv`).
   Deep links: `?region=2` (zoomed), `?country=CA` (country selected);
   the World button zooms back out.
-- `/settings` **Settings** — data collections overview (row counts, origin,
-  dirty state vs files), notable-frequency CRUD, Reload seed data with
-  diff preview, Export overlay/seed, and destructive Reset.
+- `/repeaters` **Repeaters** — your local 2 m/70 cm (and 6 m/1.25 m/33 cm/
+  23 cm) repeaters: cascading country → province/state → city dropdowns,
+  band/mode/radius filters, search, hide-retired toggle, distance and
+  bearing from home, nearest first. Import Bandscope or CHIRP CSV;
+  export the filtered list as a CHIRP codeplug CSV or Bandscope CSV.
+  Repeaters deliberately have no map pins — VHF is local scale and the
+  world map would just clutter; coordinates exist for distance/bearing.
+- `/settings` **Settings** — home location (label + lat/lon or Maidenhead
+  grid; stored only in the local database), data collections overview
+  (row counts, origin, dirty state vs files), notable-frequency and
+  repeater CRUD, Reload seed data with diff preview, Export
+  overlay/seed, and destructive Reset.
 
 ## API
 
@@ -124,6 +134,16 @@ Your logbook rows are never touched by seeding.
 | `PUT /api/notable/{slug}` | edit (copy-on-write: origin becomes `user`; slug immutable) |
 | `DELETE /api/notable/{slug}` | delete (tombstone if a seed row lurks beneath, else removed) |
 | `POST /api/notable/{slug}/restore` | un-tombstone |
+| `GET /api/repeaters[?include_deleted=1]` | your repeaters, nearest-first when home is set (distance_km/bearing_deg computed from home) |
+| `POST /api/repeaters` | create a repeater (slug auto-generated if omitted) |
+| `PUT /api/repeaters/{slug}` | edit repeater (slug immutable) |
+| `DELETE /api/repeaters/{slug}` | delete repeater |
+| `POST /api/repeaters/{slug}/restore` | un-tombstone repeater |
+| `POST /api/repeaters/import` | `{csv}` — Bandscope or CHIRP CSV, detected by header; returns added/updated/skipped/errors |
+| `GET /api/repeaters/export.csv?format=chirp\|csv&slugs=a,b` | export (filtered) repeaters as CHIRP codeplug CSV or Bandscope CSV |
+| `GET /api/settings/home` | home location or `null` |
+| `PUT /api/settings/home` | set home (`label`, `latitude`+`longitude`, or `grid`) |
+| `DELETE /api/settings/home` | clear home |
 | `GET /api/settings/collections` | per-collection counts, dirty state, last export/reload |
 | `POST /api/settings/reload` | `{collection?, preview}` — diff preview or apply seed+overlay merge |
 | `POST /api/settings/reset` | `{collection?}` — destructive: seed file only, overlay ignored |
@@ -191,7 +211,7 @@ Invalid values are ignored or clamped.
 ## Data lifecycle (overlay model)
 
 Curated collections — `allocations`, `receivers`, `shortwave_bands`,
-`notable`, `modes`, `countries`, `references` — are seed CSVs in git (`data/<collection>.csv`) plus an
+`notable`, `modes`, `countries`, `references`, `repeaters` — are seed CSVs in git (`data/<collection>.csv`) plus an
 optional user overlay (`data/<collection>-user.csv`, gitignored, may
 not exist). Think union filesystem with copy-on-write:
 
@@ -221,6 +241,7 @@ not exist). Think union filesystem with copy-on-write:
   GitHub so others benefit from the improved data.
 - **`bandscope check`** prints the DB-vs-files diff and exits non-zero
   if anything differs. All CLI verbs accept `--only=<collection>`.
+- **`bandscope fetch repeaters`** is the one network verb: see below.
 - Keys are identity: never recycle a slug/name; renaming is
   delete-plus-add. If a seed row changes upstream underneath your
   override, Reload's preview shows it as an update and your override
@@ -234,6 +255,44 @@ from the image's data. The logbook is pure user data: it lives only in
 the database (CSV/ADIF export from the Logbook page), never in seed
 files.
 
+
+## Repeaters and home location
+
+Repeaters are a **user-layer-only** collection. RepeaterBook — the
+canonical repeater directory — requires an approved per-user API token
+(since March 2026) and written permission for offline bundling or
+redistribution of its data, so `data/repeaters.csv` ships **header-only**
+and no repeater data is ever committed to this repo. Your repeaters live
+in the database and the gitignored `data/repeaters-user.csv` overlay,
+like your logbook. Export-to-seed and apply-overlay refuse the repeaters
+collection for the same reason; export the overlay instead.
+
+Ways in:
+
+- **Fetch with your own token** (free account; request API access at
+  <https://www.repeaterbook.com/api/token_request.php>, generate a token
+  for an approved application):
+
+      REPEATERBOOK_TOKEN=<token> bandscope fetch repeaters --country=Canada --state=Ontario
+
+  This updates the database and merges the result into
+  `data/repeaters-user.csv` (fetched rows win; your other overlay rows
+  and tombstones survive). Without a token the command prints these
+  instructions and exits non-zero; it never scrapes.
+- **Import CSV** on the Repeaters page: Bandscope format (the overlay
+  CSV columns) or CHIRP format (detected by header; `split` duplex and
+  CTCSS tones handled). Import upserts by slug and reports
+  added/updated/skipped with per-row errors.
+- **CRUD** in Settings, like notable frequencies, including
+  `retired_as_of` — repeaters die too, and history is kept, hidden by
+  default.
+
+**Home location** (Settings) is where "local" is: label plus
+latitude/longitude, or a Maidenhead grid whose centre is used. It is
+stored only in the local database, never in seed/overlay files.
+Repeaters with coordinates get haversine distance and initial bearing
+from home, sort nearest-first, and can be radius-filtered; the filtered
+list exports as a CHIRP codeplug CSV for the handheld.
 
 ## PostgreSQL later
 
@@ -281,7 +340,7 @@ docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to 
 
 ## Modes, regions, and references data
 
-- Modes are hand-curated in `data/modes.csv` (27 entries) in plain
+- Modes are hand-curated in `data/modes.csv` (29 entries) in plain
   language for a learner: bandwidth, where used, how it sounds/works, and
   the SDR demodulator setting. The SSB convention is stated wherever it
   matters: LSB below 10 MHz, USB at/above, 60 m and FT8/WSPR always USB.

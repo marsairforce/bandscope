@@ -11,6 +11,7 @@
 		{ href: '/bands', label: 'Band Reference' },
 		{ href: '/modes', label: 'Modes' },
 		{ href: '/regions', label: 'Regions' },
+		{ href: '/repeaters', label: 'Repeaters' },
 		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/settings', label: 'Settings' }
 	];
