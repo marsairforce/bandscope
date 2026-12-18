@@ -39,7 +39,9 @@
 			category: 'utility' as NotableCategory,
 			location: '',
 			description: '',
-			schedule: ''
+			schedule: '',
+			latitude: null,
+			longitude: null
 		};
 	}
 
@@ -83,7 +85,9 @@
 			category: n.category,
 			location: n.location,
 			description: n.description,
-			schedule: n.schedule
+			schedule: n.schedule,
+			latitude: n.latitude,
+			longitude: n.longitude
 		};
 	}
 
@@ -266,6 +270,14 @@
 			<label>Location <input bind:value={form.location} /></label>
 			<label class="wide">Description <textarea bind:value={form.description} rows="2"></textarea></label>
 			<label class="wide">Schedule <input bind:value={form.schedule} /></label>
+			<label>
+				Latitude (optional)
+				<input type="number" step="any" min="-90" max="90" bind:value={form.latitude} placeholder="45.295" />
+			</label>
+			<label>
+				Longitude (optional)
+				<input type="number" step="any" min="-180" max="180" bind:value={form.longitude} placeholder="-75.758" />
+			</label>
 			<div class="wide">
 				<button class="primary" disabled={busy} type="submit">Save</button>
 				<button disabled={busy} type="button" onclick={() => (editing = null)}>Cancel</button>

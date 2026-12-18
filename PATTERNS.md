@@ -122,3 +122,32 @@ cheapest inter-page API. Map rendering diverges from Periodic Lab's
 3D viewers: Bandscope bundles simplified geometry and renders inline
 SVG with no tiles/CDN, because offline bootstrap is a stated value —
 schematic-but-labelled beats precise-but-remote.
+
+## 2026-12-18 — Coordinates and map pins (plain lat/lon, PostGIS later)
+
+**Pattern.** Geographic points are nullable `latitude`/`longitude` REAL
+columns (WGS84 decimal degrees), validated both-or-neither and in range
+at the API boundary, rendered as pins on the bundled equirectangular
+SVG map with the same projection math as the land outline
+(`x=(lon+180)/360*W`, `y=(90-lat)/180*H`). Pins are another deep-link
+junction: `/regions?notable=<slug>`, `?log=<id>`, or a bare
+`?pin=<lat>,<lon>&label=` highlights the pin (pulse ring), opens its
+card, and forces its layer visible; layer checkboxes + a search box
+filter pins when arriving at the map directly. Seed coordinates are
+approximate transmitter locations (~3 decimals), filled only where
+confidently known and left blank elsewhere — no fabricated precision.
+Coordinates ride the overlay lifecycle like any other column, and ADIF
+export derives the Maidenhead `GRIDSQUARE` from them.
+
+**Where used.** Bandscope `feat/map-pins` (notable transmitter pins,
+logbook coordinates, map filter panel). Periodic Lab has no geography
+yet; a materials/observatory map would reuse the pin/filter/deep-link
+shape.
+
+**Divergence.** SQLite has no spatial type and personal-scale pins need
+none: no distance queries, no indexing, filtering in the frontend.
+Travis knows PostGIS from fitness-tracker GPS logs — if Bandscope ever
+moves to PostgreSQL *and* grows spatial questions ("stations within
+500 km", track logs), `geography(Point, 4326)` replaces the column pair
+and the API keeps speaking lat/lon. Until then plain columns are the
+honest size of the problem.

@@ -71,11 +71,15 @@ Your logbook rows are never touched by seeding.
   (120 m–11 m, including 75 m; click one to open the Spectrum Explorer
   zoomed to that band), a filterable list of notable listening frequencies
   (time stations, FT8/WSPR watering holes, NAVTEX, weather satellites,
-  beacons…) with **Tune Scope** and **+ Log Heard** actions, then the
+  beacons…) with **Tune Scope** and **+ Log Heard** actions — and a
+  **⌖ Map pin** action where the transmitter location is known — then the
   original guide text: getting started with SDR listening, what to hear
   where, propagation basics, antenna notes.
 - `/logbook` **Station Logbook** — search/filter your entries, edit or
-  delete them, export CSV or ADIF.
+  delete them, export CSV or ADIF. Entries can carry an optional GPS
+  coordinate (latitude/longitude, both-or-neither); it shows in the table
+  with a map-pin link, in the CSV export, and as a Maidenhead
+  `GRIDSQUARE` in the ADIF export.
 - `/bands` **Band Reference** — ITU classification table (ELF–UHF),
   amateur allocations with common modes, the full allocation list grouped
   by lane (searchable), and SDR coverage cards. Every row is a junction:
@@ -90,6 +94,10 @@ Your logbook rows are never touched by seeding.
   works offline), click to highlight, `?region=2` deep link, allocation
   differences per region, and the canonical references (ISED Canadian
   Table, ITU Radio Regulations Article 5, RAC band plan, FCC table).
+  Station pins layer over the map: notable transmitters (amber) and your
+  own logbook coordinates (pink), with show/hide checkboxes, a search
+  filter, and a detail card per pin. Deep links: `?notable=<slug>`,
+  `?log=<id>`, or a bare `?pin=<lat>,<lon>&label=<text>`.
 - `/settings` **Settings** — data collections overview (row counts, origin,
   dirty state vs files), notable-frequency CRUD, Reload seed data with
   diff preview, Export overlay/seed, and destructive Reset.
@@ -104,7 +112,7 @@ Your logbook rows are never touched by seeding.
 | `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
 | `GET /api/modes` | mode reference (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes) |
 | `GET /api/references` | canonical external references (slug, title, publisher, url, authority, last_checked) |
-| `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted) |
+| `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) |
 | `POST /api/notable` | create a user-layer notable frequency (slug auto-generated if omitted) |
 | `PUT /api/notable/{slug}` | edit (copy-on-write: origin becomes `user`; slug immutable) |
 | `DELETE /api/notable/{slug}` | delete (tombstone if a seed row lurks beneath, else removed) |
@@ -114,12 +122,12 @@ Your logbook rows are never touched by seeding.
 | `POST /api/settings/reset` | `{collection?}` — destructive: seed file only, overlay ignored |
 | `POST /api/settings/export` | `{collection?, mode: overlay\|seed}` — write CSV file(s) server-side under `DATA_DIR` |
 | `GET /api/log[?q=&mode=&freq_min=&freq_max=]` | logbook entries, newest first |
-| `POST /api/log` | create an entry (`heard_at` RFC 3339, `freq_hz`, `mode`, `station`, `rst`, `receiver`, `antenna`, `notes`) |
+| `POST /api/log` | create an entry (`heard_at` RFC 3339, `freq_hz`, `mode`, `station`, `rst`, `receiver`, `antenna`, `notes`, optional `latitude`/`longitude`) |
 | `GET /api/log/{id}` | one entry |
 | `PUT /api/log/{id}` | replace an entry |
 | `DELETE /api/log/{id}` | delete an entry |
 | `GET /api/log/export.csv` | whole logbook as CSV |
-| `GET /api/log/export.adi` | whole logbook as ADIF 3.1.0 (CALL, QSO_DATE, TIME_ON, FREQ in MHz, MODE, RST_RCVD, COMMENT) |
+| `GET /api/log/export.adi` | whole logbook as ADIF 3.1.0 (CALL, QSO_DATE, TIME_ON, FREQ in MHz, MODE, RST_RCVD, GRIDSQUARE when coordinates are set, COMMENT) |
 
 ## Explorer deep links
 
@@ -158,6 +166,14 @@ Invalid values are ignored or clamped.
   fields so a future CRUD/settings UI can let you add and edit entries
   without seed refreshes clobbering your changes. Schedules that vary
   (SAQ event days, satellite assignments, net times) say so.
+- Ten notable entries carry approximate transmitter coordinates
+  (`latitude`/`longitude`, WGS84, ~3 decimals) for the map pins: SAQ
+  Grimeton, WWVB and WWV (Fort Collins), DCF77 (Mainflingen), CHU
+  (Ottawa), and Shannon VOLMET (Urlanmore). Sources: NIST/PTB/NRC
+  published antenna coordinates and station references, checked
+  2026-12-18. Entries whose location is worldwide, orbital, or not
+  confidently known are left blank rather than pinned with invented
+  precision. Logbook coordinates are whatever you enter.
 - Receiver coverage in `data/receivers.csv` is the manufacturers'
   headline tuning range (RTL-SDR Blog V4, Airspy HF+ Discovery,
   SDRplay RSPdx, HackRF One, plus a generic HF receiver). Real sensitivity

@@ -29,6 +29,12 @@
 	let receiver = $state(initial.entry?.receiver ?? initial.prefill.receiver ?? '');
 	let antenna = $state(initial.entry?.antenna ?? initial.prefill.antenna ?? '');
 	let notes = $state(initial.entry?.notes ?? initial.prefill.notes ?? '');
+	let latitude = $state(
+		(initial.entry?.latitude ?? initial.prefill.latitude)?.toString() ?? ''
+	);
+	let longitude = $state(
+		(initial.entry?.longitude ?? initial.prefill.longitude)?.toString() ?? ''
+	);
 	let error = $state('');
 	let saving = $state(false);
 
@@ -44,6 +50,21 @@
 			error = 'Enter when you heard it.';
 			return;
 		}
+		const latText = latitude.trim();
+		const lonText = longitude.trim();
+		if ((latText === '') !== (lonText === '')) {
+			error = 'Latitude and longitude go together — fill in both or neither.';
+			return;
+		}
+		const lat = latText === '' ? null : Number.parseFloat(latText);
+		const lon = lonText === '' ? null : Number.parseFloat(lonText);
+		if (
+			(lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+			(lon !== null && (!Number.isFinite(lon) || lon < -180 || lon > 180))
+		) {
+			error = 'Latitude must be -90..90 and longitude -180..180 (decimal degrees).';
+			return;
+		}
 		const input: LogInput = {
 			heard_at: new Date(heardAt).toISOString(),
 			freq_hz: Math.round(mhz * 1e6),
@@ -52,7 +73,9 @@
 			rst: rst.trim(),
 			receiver: receiver.trim(),
 			antenna: antenna.trim(),
-			notes: notes.trim()
+			notes: notes.trim(),
+			latitude: lat,
+			longitude: lon
 		};
 		saving = true;
 		try {
@@ -101,6 +124,14 @@
 		<div>
 			<label for="lf-ant">Antenna</label>
 			<input id="lf-ant" bind:value={antenna} placeholder="long wire, dipole, whip…" />
+		</div>
+		<div>
+			<label for="lf-lat">Latitude (optional)</label>
+			<input id="lf-lat" inputmode="decimal" bind:value={latitude} placeholder="45.295" />
+		</div>
+		<div>
+			<label for="lf-lon">Longitude (optional)</label>
+			<input id="lf-lon" inputmode="decimal" bind:value={longitude} placeholder="-75.758" />
 		</div>
 		<div class="wide">
 			<label for="lf-notes">Notes</label>
