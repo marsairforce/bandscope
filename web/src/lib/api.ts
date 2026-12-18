@@ -72,6 +72,20 @@ export interface Mode {
 	deleted: number;
 }
 
+export type ReferenceCategory = 'callsign' | 'regulators' | 'propagation' | 'listening' | 'software';
+
+export const REFERENCE_CATEGORIES: { id: ReferenceCategory; label: string }[] = [
+	{ id: 'callsign', label: 'Callsign lookup' },
+	{ id: 'regulators', label: 'Regulators & band plans' },
+	{ id: 'propagation', label: 'Propagation & space weather' },
+	{ id: 'listening', label: 'Listening online' },
+	{ id: 'software', label: 'Software & directories' }
+];
+
+export function referenceCategoryLabel(category: string): string {
+	return REFERENCE_CATEGORIES.find((c) => c.id === category)?.label ?? category;
+}
+
 export interface ExternalReference {
 	id: number;
 	slug: string;
@@ -80,6 +94,7 @@ export interface ExternalReference {
 	url: string;
 	authority: string;
 	last_checked: string;
+	category: ReferenceCategory;
 	source: string;
 	locked: number;
 	deleted: number;
@@ -131,6 +146,24 @@ export interface GlossaryTerm {
 }
 
 export type GlossaryInput = Omit<GlossaryTerm, 'id' | 'source' | 'locked' | 'deleted'>;
+
+export type CodeKind = 'phonetic' | 'morse' | 'qcode' | 'numeric' | 'tencode';
+
+export interface CodeEntry {
+	id: number;
+	slug: string;
+	kind: CodeKind;
+	code: string;
+	meaning: string;
+	detail: string;
+	sort_order: number;
+	source: string;
+	locked: number;
+	deleted: number;
+}
+
+export type CodeInput = Omit<CodeEntry, 'id' | 'source' | 'locked' | 'deleted'>;
+export type ReferenceInput = Omit<ExternalReference, 'id' | 'source' | 'locked' | 'deleted'>;
 
 export type NotableInput = Omit<NotableFrequency, 'id' | 'source' | 'locked' | 'deleted'>;
 
@@ -260,7 +293,10 @@ export const fetchNotable = (includeDeleted = false) =>
 export const fetchGlossary = (includeDeleted = false) =>
 	getJson<GlossaryTerm[]>(`/api/glossary${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchModes = () => getJson<Mode[]>('/api/modes');
-export const fetchReferences = () => getJson<ExternalReference[]>('/api/references');
+export const fetchCodes = (includeDeleted = false) =>
+	getJson<CodeEntry[]>(`/api/codes${includeDeleted ? '?include_deleted=1' : ''}`);
+export const fetchReferences = (includeDeleted = false) =>
+	getJson<ExternalReference[]>(`/api/references${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchCountries = () => getJson<Country[]>('/api/countries');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
 export const fetchHome = () => getJson<HomeLocation | null>('/api/settings/home');
@@ -308,6 +344,23 @@ export const deleteGlossary = (slug: string) =>
 	sendJson<void>(`/api/glossary/${encodeURIComponent(slug)}`, 'DELETE');
 export const restoreGlossary = (slug: string) =>
 	sendJson<GlossaryTerm>(`/api/glossary/${encodeURIComponent(slug)}/restore`, 'POST');
+
+export const createCode = (input: CodeInput) => sendJson<CodeEntry>('/api/codes', 'POST', input);
+export const updateCode = (slug: string, input: CodeInput) =>
+	sendJson<CodeEntry>(`/api/codes/${encodeURIComponent(slug)}`, 'PUT', input);
+export const deleteCode = (slug: string) =>
+	sendJson<void>(`/api/codes/${encodeURIComponent(slug)}`, 'DELETE');
+export const restoreCode = (slug: string) =>
+	sendJson<CodeEntry>(`/api/codes/${encodeURIComponent(slug)}/restore`, 'POST');
+
+export const createReference = (input: ReferenceInput) =>
+	sendJson<ExternalReference>('/api/references', 'POST', input);
+export const updateReference = (slug: string, input: ReferenceInput) =>
+	sendJson<ExternalReference>(`/api/references/${encodeURIComponent(slug)}`, 'PUT', input);
+export const deleteReference = (slug: string) =>
+	sendJson<void>(`/api/references/${encodeURIComponent(slug)}`, 'DELETE');
+export const restoreReference = (slug: string) =>
+	sendJson<ExternalReference>(`/api/references/${encodeURIComponent(slug)}/restore`, 'POST');
 
 export const createNotable = (input: NotableInput) =>
 	sendJson<NotableFrequency>('/api/notable', 'POST', input);

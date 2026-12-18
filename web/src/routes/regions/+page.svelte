@@ -515,11 +515,11 @@
 	<p class="muted">
 		Bandscope is a listening reference, not a regulatory document. These are the published
 		sources its data traces to — curated in <span class="mono">data/references.csv</span> under
-		the same overlay lifecycle as every other collection.
+		the same overlay lifecycle as every other collection. The full link list lives under Codes → External Links.
 	</p>
 	{#if error}<p class="error">{error}</p>{/if}
 	<ul class="refs">
-		{#each references as ref (ref.slug)}
+		{#each references.filter((r) => r.category === 'regulators') as ref (ref.slug)}
 			<li>
 				<a href={ref.url} target="_blank" rel="noreferrer">{ref.title}</a>
 				<span class="muted"> — {ref.publisher}. {ref.authority}</span>

@@ -114,6 +114,7 @@ struct ExternalReference {
     url: String,
     authority: String,
     last_checked: String,
+    category: String,
     source: String,
     locked: i64,
     deleted: i64,
@@ -171,6 +172,60 @@ const GLOSSARY_CATEGORIES: &[&str] = &[
     "digital-software",
     "geography",
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct CodeEntry {
+    id: i64,
+    slug: String,
+    /// phonetic | morse | qcode | numeric | tencode
+    kind: String,
+    code: String,
+    meaning: String,
+    detail: String,
+    sort_order: i64,
+    source: String,
+    locked: i64,
+    deleted: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeInput {
+    #[serde(default)]
+    slug: Option<String>,
+    kind: String,
+    code: String,
+    #[serde(default)]
+    meaning: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    sort_order: i64,
+}
+
+const CODE_KINDS: &[&str] = &["phonetic", "morse", "qcode", "numeric", "tencode"];
+
+#[derive(Debug, Deserialize)]
+struct ReferenceInput {
+    #[serde(default)]
+    slug: Option<String>,
+    title: String,
+    #[serde(default)]
+    publisher: String,
+    url: String,
+    #[serde(default)]
+    authority: String,
+    #[serde(default)]
+    last_checked: String,
+    #[serde(default = "default_reference_category")]
+    category: String,
+}
+
+fn default_reference_category() -> String {
+    "regulators".to_string()
+}
+
+const REFERENCE_CATEGORIES: &[&str] =
+    &["callsign", "regulators", "propagation", "listening", "software"];
 
 #[derive(Debug, Deserialize)]
 struct NotableInput {
@@ -336,16 +391,156 @@ async fn list_modes(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Mode>>
     Ok(Json(rows))
 }
 
+const REFERENCE_COLUMNS: &str = "id, slug, title, publisher, url, authority, last_checked, \
+    category, source, locked, deleted";
+
 async fn list_references(
     State(pool): State<SqlitePool>,
+    Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<ExternalReference>>> {
-    let rows = sqlx::query_as::<_, ExternalReference>(
-        "SELECT id, slug, title, publisher, url, authority, last_checked, source, locked, deleted \
-         FROM external_references WHERE deleted = 0 ORDER BY slug",
-    )
+    let include_deleted = query.include_deleted.unwrap_or(0) != 0;
+    let rows = sqlx::query_as::<_, ExternalReference>(&format!(
+        "SELECT {REFERENCE_COLUMNS} FROM external_references \
+         WHERE (? = 1 OR deleted = 0) ORDER BY category, title"
+    ))
+    .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
     .await?;
     Ok(Json(rows))
+}
+
+fn validate_reference(input: &ReferenceInput) -> ApiResult<()> {
+    if input.title.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "title is required".into()));
+    }
+    if !input.url.starts_with("https://") && !input.url.starts_with("http://") {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "url must start with https:// (or http://)".into(),
+        ));
+    }
+    if !REFERENCE_CATEGORIES.contains(&input.category.as_str()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "category must be one of: {}",
+                REFERENCE_CATEGORIES.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn get_reference(pool: &SqlitePool, slug: &str) -> ApiResult<ExternalReference> {
+    Ok(sqlx::query_as::<_, ExternalReference>(&format!(
+        "SELECT {REFERENCE_COLUMNS} FROM external_references WHERE slug = ?"
+    ))
+    .bind(slug)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn create_reference(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<ReferenceInput>,
+) -> ApiResult<(StatusCode, Json<ExternalReference>)> {
+    validate_reference(&input)?;
+    let slug = input
+        .slug
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| glossary_slug(&input.title));
+    let existing: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM external_references WHERE slug = ?")
+            .bind(&slug)
+            .fetch_optional(&pool)
+            .await?;
+    if existing.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("slug '{slug}' already exists (restore it if tombstoned)"),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO external_references \
+         (slug, title, publisher, url, authority, last_checked, category, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+    )
+    .bind(&slug)
+    .bind(&input.title)
+    .bind(&input.publisher)
+    .bind(&input.url)
+    .bind(&input.authority)
+    .bind(&input.last_checked)
+    .bind(&input.category)
+    .execute(&pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(get_reference(&pool, &slug).await?)))
+}
+
+async fn update_reference(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+    Json(input): Json<ReferenceInput>,
+) -> ApiResult<Json<ExternalReference>> {
+    validate_reference(&input)?;
+    let result = sqlx::query(
+        "UPDATE external_references SET title = ?, publisher = ?, url = ?, authority = ?, \
+           last_checked = ?, category = ?, source = 'user', deleted = 0 WHERE slug = ?",
+    )
+    .bind(&input.title)
+    .bind(&input.publisher)
+    .bind(&input.url)
+    .bind(&input.authority)
+    .bind(&input.last_checked)
+    .bind(&input.category)
+    .bind(&slug)
+    .execute(&pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "reference not found".into()));
+    }
+    Ok(Json(get_reference(&pool, &slug).await?))
+}
+
+async fn delete_reference(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let row = get_reference(&pool, &slug).await?;
+    if row.deleted != 0 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let def = overlay::collection("references").unwrap();
+    let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
+        sqlx::query("UPDATE external_references SET deleted = 1, source = 'user' WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM external_references WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_reference(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<ExternalReference>> {
+    let result =
+        sqlx::query("UPDATE external_references SET deleted = 0, source = 'user' WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "reference not found".into()));
+    }
+    Ok(Json(get_reference(&pool, &slug).await?))
 }
 
 async fn list_countries(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Country>>> {
@@ -516,6 +711,181 @@ async fn restore_glossary(
         return Err(ApiError(StatusCode::NOT_FOUND, "glossary term not found".into()));
     }
     Ok(Json(get_glossary(&pool, &slug).await?))
+}
+
+const CODE_COLUMNS: &str =
+    "id, slug, kind, code, meaning, detail, sort_order, source, locked, deleted";
+
+async fn list_codes(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<NotableQuery>,
+) -> ApiResult<Json<Vec<CodeEntry>>> {
+    let include_deleted = query.include_deleted.unwrap_or(0) != 0;
+    let rows = sqlx::query_as::<_, CodeEntry>(&format!(
+        "SELECT {CODE_COLUMNS} FROM codes \
+         WHERE (? = 1 OR deleted = 0) ORDER BY kind, sort_order, code"
+    ))
+    .bind(if include_deleted { 1_i64 } else { 0 })
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+fn validate_code(input: &CodeInput) -> ApiResult<()> {
+    if input.code.trim().is_empty() || input.meaning.trim().is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "code and meaning are required".into(),
+        ));
+    }
+    if !CODE_KINDS.contains(&input.kind.as_str()) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("kind must be one of: {}", CODE_KINDS.join(", ")),
+        ));
+    }
+    Ok(())
+}
+
+async fn get_code(pool: &SqlitePool, slug: &str) -> ApiResult<CodeEntry> {
+    Ok(sqlx::query_as::<_, CodeEntry>(&format!(
+        "SELECT {CODE_COLUMNS} FROM codes WHERE slug = ?"
+    ))
+    .bind(slug)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn create_code(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<CodeInput>,
+) -> ApiResult<(StatusCode, Json<CodeEntry>)> {
+    validate_code(&input)?;
+    let slug = input
+        .slug
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| glossary_slug(&format!("{}-{}", input.kind, input.code)));
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM codes WHERE slug = ?")
+        .bind(&slug)
+        .fetch_optional(&pool)
+        .await?;
+    if existing.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("slug '{slug}' already exists (restore it if tombstoned)"),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO codes (slug, kind, code, meaning, detail, sort_order, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+    )
+    .bind(&slug)
+    .bind(&input.kind)
+    .bind(&input.code)
+    .bind(&input.meaning)
+    .bind(&input.detail)
+    .bind(input.sort_order)
+    .execute(&pool)
+    .await?;
+    Ok((StatusCode::CREATED, Json(get_code(&pool, &slug).await?)))
+}
+
+async fn update_code(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+    Json(input): Json<CodeInput>,
+) -> ApiResult<Json<CodeEntry>> {
+    validate_code(&input)?;
+    let result = sqlx::query(
+        "UPDATE codes SET kind = ?, code = ?, meaning = ?, detail = ?, sort_order = ?, \
+           source = 'user', deleted = 0 WHERE slug = ?",
+    )
+    .bind(&input.kind)
+    .bind(&input.code)
+    .bind(&input.meaning)
+    .bind(&input.detail)
+    .bind(input.sort_order)
+    .bind(&slug)
+    .execute(&pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "code entry not found".into()));
+    }
+    Ok(Json(get_code(&pool, &slug).await?))
+}
+
+async fn delete_code(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let row = get_code(&pool, &slug).await?;
+    if row.deleted != 0 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let def = overlay::collection("codes").unwrap();
+    let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
+        sqlx::query("UPDATE codes SET deleted = 1, source = 'user' WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM codes WHERE slug = ?")
+            .bind(&slug)
+            .execute(&pool)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_code(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<CodeEntry>> {
+    let result = sqlx::query("UPDATE codes SET deleted = 0, source = 'user' WHERE slug = ?")
+        .bind(&slug)
+        .execute(&pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "code entry not found".into()));
+    }
+    Ok(Json(get_code(&pool, &slug).await?))
+}
+
+/// Morse timing, PARIS standard: one unit = 1200 / WPM milliseconds.
+/// The frontend player mirrors this; kept here as the tested spec.
+#[allow(dead_code)]
+fn morse_unit_ms(wpm: f64) -> f64 {
+    1200.0 / wpm
+}
+
+/// Total units to send `text` given a char -> dit/dah map: dit=1,
+/// dah=3, intra-character gap=1, letter gap=3, word gap=7.
+#[allow(dead_code)]
+fn morse_units(text: &str, map: &std::collections::HashMap<char, &str>) -> Option<u64> {
+    let mut total = 0u64;
+    let mut first_word = true;
+    for word in text.to_uppercase().split_whitespace() {
+        if !first_word {
+            total += 7;
+        }
+        first_word = false;
+        for (i, ch) in word.chars().enumerate() {
+            if i > 0 {
+                total += 3;
+            }
+            let code = map.get(&ch)?;
+            for (j, el) in code.chars().enumerate() {
+                if j > 0 {
+                    total += 1;
+                }
+                total += if el == '-' { 3 } else { 1 };
+            }
+        }
+    }
+    Some(total)
 }
 
 const NOTABLE_COLUMNS: &str = "id, slug, name, freq_hz, mode, category, location, description, \
@@ -2070,7 +2440,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/receivers", get(list_receivers))
         .route("/api/shortwave-bands", get(list_shortwave_bands))
         .route("/api/modes", get(list_modes))
-        .route("/api/references", get(list_references))
+        .route("/api/references", get(list_references).post(create_reference))
+        .route(
+            "/api/references/{slug}",
+            put(update_reference).delete(delete_reference),
+        )
+        .route("/api/references/{slug}/restore", post(restore_reference))
         .route("/api/countries", get(list_countries))
         .route("/api/glossary", get(list_glossary).post(create_glossary))
         .route(
@@ -2078,6 +2453,9 @@ async fn main() -> anyhow::Result<()> {
             put(update_glossary).delete(delete_glossary),
         )
         .route("/api/glossary/{slug}/restore", post(restore_glossary))
+        .route("/api/codes", get(list_codes).post(create_code))
+        .route("/api/codes/{slug}", put(update_code).delete(delete_code))
+        .route("/api/codes/{slug}/restore", post(restore_code))
         .route("/api/notable", get(list_notable).post(create_notable))
         .route(
             "/api/notable/{slug}",
@@ -2264,7 +2642,7 @@ mod tests {
 
         // First run loads everything.
         let loaded = overlay::seed_if_empty(&pool, &dir).await.unwrap();
-        assert_eq!(loaded.len(), 8); // incl. glossary
+        assert_eq!(loaded.len(), 9); // incl. glossary + codes
         let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
         assert_eq!(rows.len(), 34);
 
@@ -2324,8 +2702,24 @@ mod tests {
         assert!(modes.iter().any(|m| m["slug"] == "ft8"));
         let ref_def = overlay::collection("references").unwrap();
         let refs = overlay::parse_csv(ref_def.embedded, ref_def).unwrap();
-        assert_eq!(refs.len(), 4);
-        assert!(refs.iter().all(|r| r["url"].starts_with("https://")));
+        assert!(refs.len() >= 15, "{}", refs.len());
+        for r in &refs {
+            assert!(r["url"].starts_with("https://"), "{}", r["slug"]);
+            assert!(
+                REFERENCE_CATEGORIES.contains(&r["category"].as_str()),
+                "{}: {}",
+                r["slug"],
+                r["category"]
+            );
+            assert!(!r["authority"].is_empty() && !r["publisher"].is_empty(), "{}", r["slug"]);
+            assert_eq!(r["last_checked"], "2026-12-18", "{}", r["slug"]);
+        }
+        // Travis's ISED callsign lookup, verbatim.
+        let ised = refs.iter().find(|r| r["slug"] == "ised-callsign-lookup").unwrap();
+        assert_eq!(
+            ised["url"],
+            "https://apc-cap.ic.gc.ca/pls/apc_anon/query_amat_cs$callsign.actionquery"
+        );
         let country_def = overlay::collection("countries").unwrap();
         let countries = overlay::parse_csv(country_def.embedded, country_def).unwrap();
         assert_eq!(countries.len(), 12);
@@ -2366,6 +2760,58 @@ mod tests {
         let rb = rows.iter().find(|r| r["slug"] == "repeaterbook").unwrap();
         assert!(rb["definition"].contains("REPEATERBOOK_TOKEN"));
         assert!(rb["definition"].contains("token_request.php"));
+    }
+
+    #[test]
+    fn codes_seed_sane_and_morse_timing() {
+        let def = overlay::collection("codes").unwrap();
+        let rows = overlay::parse_csv(def.embedded, def).unwrap();
+        let by_kind = |kind: &str| rows.iter().filter(|r| r["kind"] == kind).collect::<Vec<_>>();
+        for r in &rows {
+            assert!(CODE_KINDS.contains(&r["kind"].as_str()), "{}", r["slug"]);
+            assert!(!r["code"].is_empty() && !r["meaning"].is_empty(), "{}", r["slug"]);
+        }
+        let phonetic = by_kind("phonetic");
+        for letter in 'A'..='Z' {
+            assert!(
+                phonetic.iter().any(|r| r["code"] == letter.to_string()),
+                "phonetic {letter}"
+            );
+        }
+        assert!(phonetic.iter().any(|r| r["code"] == "9" && r["detail"] == "NIN-er"));
+        let morse = by_kind("morse");
+        let mut map = std::collections::HashMap::new();
+        for ch in ('A'..='Z').chain('0'..='9') {
+            let row = morse
+                .iter()
+                .find(|r| r["code"] == ch.to_string())
+                .unwrap_or_else(|| panic!("morse {ch}"));
+            assert!(row["meaning"].chars().all(|c| c == '.' || c == '-'), "{ch}");
+            map.insert(ch, row["meaning"].as_str());
+        }
+        for prosign in ["SOS", "AR", "SK", "BT", "KN"] {
+            assert!(morse.iter().any(|r| r["code"] == prosign), "{prosign}");
+        }
+        // PARIS at 20 WPM: unit 60 ms; "PARIS" = 43 units of signal+gaps
+        // within the word (50 with the trailing word gap).
+        assert_eq!(morse_unit_ms(20.0), 60.0);
+        assert_eq!(morse_units("PARIS", &map), Some(43));
+        assert_eq!(morse_units("SOS SOS", &map), Some(27 + 7 + 27));
+        assert_eq!(morse_units("E", &map), Some(1));
+        assert_eq!(morse_units("T", &map), Some(3));
+        let q = by_kind("qcode");
+        assert!(q.len() >= 25);
+        for code in ["QTH", "QSY", "QRM", "QRN", "QSB", "QRP", "QSL", "QSO", "QRZ", "QRT"] {
+            assert!(q.iter().any(|r| r["code"] == code), "{code}");
+        }
+        let numeric = by_kind("numeric");
+        assert!(numeric.iter().any(|r| r["code"] == "73"));
+        assert!(numeric.iter().any(|r| r["code"] == "88"));
+        let ten = by_kind("tencode");
+        assert!(ten.len() >= 40);
+        assert!(ten.iter().any(|r| r["code"] == "10-4"));
+        assert!(ten.iter().any(|r| r["code"] == "10-20"));
+        assert!(ten.iter().any(|r| r["code"] == "10-33"));
     }
 
     #[test]
