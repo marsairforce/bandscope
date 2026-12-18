@@ -12,6 +12,8 @@ SQLite for now; PostgreSQL later (see below).
 Recurring design patterns across this and sibling apps are recorded in
 [PATTERNS.md](PATTERNS.md).
 
+![Bandscope ITU Regions page: dark mission-control world map with Region 2 (the Americas, Canada labelled) highlighted in cyan, Regions 1 and 3 dimmed](docs/screenshot-regions.png)
+
 ## Prerequisites
 
 - Rust (edition 2024 toolchain) and Node.js 20+
