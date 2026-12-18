@@ -45,9 +45,32 @@ export interface NotableFrequency {
 	location: string;
 	description: string;
 	schedule: string;
-	/** 'seed' = refreshed from data/notable.json; 'user' = edited via CRUD UI (future). */
+	/** 'seed' = from data/notable.csv; 'user' = overlay/CRUD layer. */
 	source: string;
 	locked: number;
+	deleted: number;
+}
+
+export type NotableInput = Omit<NotableFrequency, 'id' | 'source' | 'locked' | 'deleted'>;
+
+export interface CollectionStatus {
+	name: string;
+	file: string;
+	overlay_file: string;
+	rows: number;
+	user_rows: number;
+	tombstoned: number;
+	differing_rows: number;
+	dirty: boolean;
+	last_export_unix: number | null;
+	last_reload_unix: number | null;
+}
+
+export interface CollectionDiff {
+	added: string[];
+	updated: string[];
+	removed: string[];
+	unchanged: number;
 }
 
 export const NOTABLE_CATEGORIES: { id: NotableCategory; label: string; color: string }[] = [
@@ -104,7 +127,9 @@ async function getJson<T>(url: string): Promise<T> {
 export const fetchAllocations = () => getJson<Allocation[]>('/api/allocations');
 export const fetchReceivers = () => getJson<Receiver[]>('/api/receivers');
 export const fetchShortwaveBands = () => getJson<ShortwaveBand[]>('/api/shortwave-bands');
-export const fetchNotable = () => getJson<NotableFrequency[]>('/api/notable');
+export const fetchNotable = (includeDeleted = false) =>
+	getJson<NotableFrequency[]>(`/api/notable${includeDeleted ? '?include_deleted=1' : ''}`);
+export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
 
 export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<LogEntry[]> {
 	const qs = new URLSearchParams();
@@ -138,3 +163,28 @@ export const createLog = (input: LogInput) => sendJson<LogEntry>('/api/log', 'PO
 export const updateLog = (id: number, input: LogInput) =>
 	sendJson<LogEntry>(`/api/log/${id}`, 'PUT', input);
 export const deleteLog = (id: number) => sendJson<void>(`/api/log/${id}`, 'DELETE');
+
+export const createNotable = (input: NotableInput) =>
+	sendJson<NotableFrequency>('/api/notable', 'POST', input);
+export const updateNotable = (slug: string, input: NotableInput) =>
+	sendJson<NotableFrequency>(`/api/notable/${encodeURIComponent(slug)}`, 'PUT', input);
+export const deleteNotable = (slug: string) =>
+	sendJson<void>(`/api/notable/${encodeURIComponent(slug)}`, 'DELETE');
+export const restoreNotable = (slug: string) =>
+	sendJson<NotableFrequency>(`/api/notable/${encodeURIComponent(slug)}/restore`, 'POST');
+
+export interface ReloadResult {
+	results: { collection: string; preview: boolean; diff: CollectionDiff }[];
+}
+export const settingsReload = (collection: string | null, preview: boolean) =>
+	sendJson<ReloadResult>('/api/settings/reload', 'POST', { collection, preview });
+export const settingsReset = (collection: string | null) =>
+	sendJson<{ results: { collection: string; rows: number }[] }>('/api/settings/reset', 'POST', {
+		collection
+	});
+export const settingsExport = (collection: string | null, mode: 'overlay' | 'seed') =>
+	sendJson<{ results: { collection: string; mode: string; path: string; rows_written: number }[] }>(
+		'/api/settings/export',
+		'POST',
+		{ collection, mode }
+	);

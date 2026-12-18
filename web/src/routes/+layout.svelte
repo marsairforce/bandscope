@@ -9,7 +9,8 @@
 		{ href: '/', label: 'Spectrum Explorer' },
 		{ href: '/guide', label: 'Shortwave Guide' },
 		{ href: '/logbook', label: 'Station Logbook' },
-		{ href: '/bands', label: 'Band Reference' }
+		{ href: '/bands', label: 'Band Reference' },
+		{ href: '/settings', label: 'Settings' }
 	];
 
 	function isActive(href: string): boolean {
@@ -34,7 +35,7 @@
 <footer>
 	<p class="muted">
 		Bandscope — a living, interactive reference for the radio spectrum, ELF to UHF. Allocation
-		edges are curated in <span class="mono">data/allocations.json</span>; Canadian / ITU Region 2
+		edges are curated in <span class="mono">data/allocations.csv</span>; Canadian / ITU Region 2
 		edges where they differ.
 	</p>
 </footer>

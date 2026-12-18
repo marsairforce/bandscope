@@ -9,6 +9,9 @@ Rust (axum, tokio, sqlx) backend and a SvelteKit frontend, dark theme —
 the same stack and feel as [periodic-lab](https://github.com/marsairforce/periodic-lab).
 SQLite for now; PostgreSQL later (see below).
 
+Recurring design patterns across this and sibling apps are recorded in
+[PATTERNS.md](PATTERNS.md).
+
 ## Prerequisites
 
 - Rust (edition 2024 toolchain) and Node.js 20+
@@ -24,19 +27,20 @@ SQLite for now; PostgreSQL later (see below).
 |---|---|
 | `DATABASE_URL` | `sqlite://bandscope.db?mode=rwc` (default if unset) |
 | `BIND_ADDR` | API address, default `127.0.0.1:3000` |
+| `DATA_DIR` | Seed/overlay CSV directory, default `data` |
 
 ### 2. Start the API (runs migrations and seeds on first start)
 
     cargo run
 
-On startup this migrates the database and upserts the curated allocations
-(`data/allocations.json`), SDR receiver presets (`data/receivers.json`),
-shortwave broadcast meter bands (`data/shortwave_bands.json`) and notable
-listening frequencies (`data/notable.json`). The files are embedded in the
-binary at compile time: edit the JSON, rebuild, restart, and the reference
-data updates. Your logbook rows are never touched by seeding, and notable
-rows marked `source='user'` or `locked` (for the future CRUD/settings UI)
-are never overwritten by seed refreshes.
+On first run (empty tables) this migrates the database and loads the
+curated collections — allocations, SDR receiver presets, shortwave meter
+bands, notable frequencies — from seed CSVs in `data/`, merged with any
+gitignored `*-user.csv` overlay files. After that the database is the
+working store: startup does **not** reload seed data, and edits do not
+write files. Moving data between files and database is deliberate, via
+the Settings page or the CLI (see [Data lifecycle](#data-lifecycle-overlay-model)).
+Your logbook rows are never touched by seeding.
 
 ### 3. Start the frontend
 
@@ -68,6 +72,9 @@ are never overwritten by seed refreshes.
   delete them, export CSV or ADIF.
 - `/bands` **Band Reference** — the full allocation list grouped by lane,
   searchable.
+- `/settings` **Settings** — data collections overview (row counts, origin,
+  dirty state vs files), notable-frequency CRUD, Reload seed data with
+  diff preview, Export overlay/seed, and destructive Reset.
 
 ## API
 
@@ -77,7 +84,15 @@ are never overwritten by seed refreshes.
 | `GET /api/allocations` | curated allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region) |
 | `GET /api/receivers` | SDR coverage presets (name, notes, ranges) |
 | `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
-| `GET /api/notable` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, source, locked) |
+| `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted) |
+| `POST /api/notable` | create a user-layer notable frequency (slug auto-generated if omitted) |
+| `PUT /api/notable/{slug}` | edit (copy-on-write: origin becomes `user`; slug immutable) |
+| `DELETE /api/notable/{slug}` | delete (tombstone if a seed row lurks beneath, else removed) |
+| `POST /api/notable/{slug}/restore` | un-tombstone |
+| `GET /api/settings/collections` | per-collection counts, dirty state, last export/reload |
+| `POST /api/settings/reload` | `{collection?, preview}` — diff preview or apply seed+overlay merge |
+| `POST /api/settings/reset` | `{collection?}` — destructive: seed file only, overlay ignored |
+| `POST /api/settings/export` | `{collection?, mode: overlay\|seed}` — write CSV file(s) server-side under `DATA_DIR` |
 | `GET /api/log[?q=&mode=&freq_min=&freq_max=]` | logbook entries, newest first |
 | `POST /api/log` | create an entry (`heard_at` RFC 3339, `freq_hz`, `mode`, `station`, `rst`, `receiver`, `antenna`, `notes`) |
 | `GET /api/log/{id}` | one entry |
@@ -103,7 +118,7 @@ Invalid values are ignored or clamped.
 
 ## Data and accuracy notes
 
-- Allocations are hand-curated in `data/allocations.json` (77 entries): Schumann resonance and natural VLF emissions, SLF/VLF naval, NDBs,
+- Allocations are hand-curated in `data/allocations.csv` (77 entries): Schumann resonance and natural VLF emissions, SLF/VLF naval, NDBs,
   WWVB/DCF77/MSF, AM broadcast, every HF amateur band with Canadian /
   ITU Region 2 edges (80 m to 4.0 MHz, 40 m to 7.3 MHz, 2 m 144–148 MHz,
   70 cm 430–450 MHz, channelized 60 m), shortwave broadcast bands
@@ -116,19 +131,66 @@ Invalid values are ignored or clamped.
   entry spans the region and the description says "approximate" rather
   than inventing precision. Natural phenomena (Schumann, whistlers,
   sferics) are marked as not-a-allocation in their descriptions.
-- Notable frequencies are hand-curated in `data/notable.json` (34 entries:
+- Notable frequencies are hand-curated in `data/notable.csv` (34 entries:
   SAQ, WWVB/DCF77, NAVTEX, CHU and WWV, FT8/WSPR/CW calling frequencies,
   VOLMET and weather fax examples, APRS, ISS, NOAA APT satellites, ADS-B,
   GPS L1, ISM/LoRa…). Each has a stable `slug` and `source`/`locked`
   fields so a future CRUD/settings UI can let you add and edit entries
   without seed refreshes clobbering your changes. Schedules that vary
   (SAQ event days, satellite assignments, net times) say so.
-- Receiver coverage in `data/receivers.json` is the manufacturers'
+- Receiver coverage in `data/receivers.csv` is the manufacturers'
   headline tuning range (RTL-SDR Blog V4, Airspy HF+ Discovery,
   SDRplay RSPdx, HackRF One, plus a generic HF receiver). Real sensitivity
   varies a lot inside those ranges — the notes say so where it matters.
 - This is a listening reference, not a regulatory document. For
   transmitting, your licence conditions and the official band plan win.
+
+## Data lifecycle (overlay model)
+
+Curated collections — `allocations`, `receivers`, `shortwave_bands`,
+`notable` — are seed CSVs in git (`data/<collection>.csv`) plus an
+optional user overlay (`data/<collection>-user.csv`, gitignored, may
+not exist). Think union filesystem with copy-on-write:
+
+- **Merge by stable key** (`slug` for notable, `name` for the others);
+  the user layer wins. Overrides are full rows, never partial diffs.
+- **Add** → row exists only in the user layer. **Edit a seed row** →
+  seed file untouched, overriding row in the user layer. **Delete a
+  seed row** → tombstone row in the overlay (`_deleted=1`); the merge
+  excludes it, and Restore simply un-tombstones. Deleting your own
+  added row removes it outright.
+- **The database is the working store.** First run (empty tables)
+  auto-loads seed + overlay. After that: no reload on startup, no file
+  writes on edit. Settings shows per-collection dirty state (rows
+  differing from the files, last export/reload times).
+- **Reload seed data** (Settings, with diff preview; or
+  `bandscope seed`) refreshes the seed layer from files *beneath* your
+  user layer — unexported CRUD edits survive a reload. Precedence:
+  seed file < overlay file < database user rows. **Reset** is the
+  destructive variant: seed file only, overlay ignored.
+- **Export** writes files deliberately: *overlay* mode writes your
+  layer to `*-user.csv` (private, gitignored); *seed* mode writes the
+  current visible rows into the seed file itself, for preparing a
+  contribution. Export ordering is stable for clean git diffs.
+- **`bandscope apply-overlay`** flattens the overlay into the seed
+  files (tombstones become real deletions, overlay file removed, DB
+  updated to match) — run the app a while, curate, flatten, push to
+  GitHub so others benefit from the improved data.
+- **`bandscope check`** prints the DB-vs-files diff and exits non-zero
+  if anything differs. All CLI verbs accept `--only=<collection>`.
+- Keys are identity: never recycle a slug/name; renaming is
+  delete-plus-add. If a seed row changes upstream underneath your
+  override, Reload's preview shows it as an update and your override
+  still wins until you remove it from the overlay.
+
+In Docker, seed CSVs ship in the api image and compose mounts a `data`
+volume at `/app/data` so overlay exports survive rebuilds. Note the
+volume also shadows newer seed files in rebuilt images — use Reload
+after copying updated seed files in, or remove the volume to start
+from the image's data. The logbook is pure user data: it lives only in
+the database (CSV/ADIF export from the Logbook page), never in seed
+files.
+
 
 ## PostgreSQL later
 
@@ -156,18 +218,18 @@ static single-page app, so there is no Node process at runtime.
 docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to change)
 ```
 
-- The API seeds allocations, receivers, meter bands and notable
-  frequencies from the embedded `data/` on
-  every start, so a fresh volume is immediately useful.
-- The SQLite database lives in the `db` volume, so your logbook survives
-  rebuilds. Back it up like any other database file.
+- First run loads seed CSVs + overlays from `/app/data`; after that the
+  DB is the working store and Reload/Export are explicit (Settings/CLI).
+- The SQLite database lives in the `db` volume and seed/overlay files
+  in the `data` volume, so logbook and exports survive rebuilds. Back
+  both up. See the overlay-model section for the volume-shadowing note.
 - The api image runs as a non-root user; nginx serves hashed assets with
   immutable caching and the app shell with `no-cache`.
 
 ## Roadmap
 
-- Import allocations from a maintained source (e.g. a curated CSV import
-  subcommand like periodic-lab's importers) instead of hand-editing JSON.
+- CRUD/settings for the remaining collections (allocations, receivers,
+  meter bands) on the same overlay lifecycle as notable frequencies.
 - Propagation hints per band (day/night/season) and a grey-line indicator.
 - Logbook statistics: bands/modes heard, first-heard dates, map of grids.
 - Receiver control integration (rigctld / SDR software links) so clicking

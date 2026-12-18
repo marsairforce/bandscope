@@ -8,3 +8,6 @@ web/node_modules
 web/.svelte-kit
 web/build
 .DS_Store
+
+# User overlay data (Settings export); seed CSVs are tracked, these are not
+data/*-user.csv

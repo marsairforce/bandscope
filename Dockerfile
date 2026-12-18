@@ -11,7 +11,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo build --release && rm -rf src
 COPY migrations ./migrations
-# embedded in the binary at compile time (include_str! + sqlx::migrate!)
+# seed CSVs embedded as fallback (include_str!) and copied to runtime below
 COPY data ./data
 COPY src ./src
 RUN touch src/main.rs && cargo build --release

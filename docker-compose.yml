@@ -1,13 +1,17 @@
 # docker compose up --build        -> http://localhost:8080
-# The API seeds allocations and receiver presets from data/ (embedded in
-# the binary) on every start; your logbook lives in the db volume.
+# First run loads seed CSVs + any *-user.csv overlays into the DB.
+# After that the DB is the working store; Reload/Export in Settings
+# (or the CLI) move data between files and DB deliberately. The data
+# volume holds seed + overlay files so exports survive rebuilds.
 services:
   api:
     build: { context: ., target: api }
     environment:
       DATABASE_URL: sqlite:///app/db/bandscope.db?mode=rwc
+      DATA_DIR: /app/data
     volumes:
       - db:/app/db
+      - data:/app/data
     restart: unless-stopped
 
   web:
@@ -19,3 +23,4 @@ services:
 
 volumes:
   db:
+  data:

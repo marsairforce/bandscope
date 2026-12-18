@@ -1,0 +1,14 @@
+name,freq_low_hz,freq_high_hz,mode,note
+120m,2300000,2495000,AM,Near-vertical-incidence skywave; regional coverage after dark.
+90m,3200000,3400000,AM,"Nighttime skywave and NVIS, mostly tropical stations."
+75m,3900000,4000000,AM,Evening regional band; overlaps the top of 80 m amateur in Region 2.
+60m,4750000,5060000,AM,"Nighttime and twilight skywave, tropical broadcasters."
+49m,5900000,6200000,AM,Strong regional and transoceanic signals after dark.
+41m,7200000,7450000,AM,Strong evening and nighttime broadcast band.
+31m,9400000,9900000,AM,Bridges daytime and nighttime; the prime evening band.
+25m,11600000,12100000,AM,Peak daytime through late evening paths.
+22m,13570000,13870000,AM,Daylight and early-evening F2 propagation.
+19m,15100000,15800000,AM,Peak daytime F2 propagation.
+16m,17480000,17900000,AM,Opens strongly in daylight when the Sun cooperates.
+13m,21450000,21850000,AM,Daytime solar-peak DX.
+11m,25670000,26100000,AM,Daytime F2 and sporadic-E.

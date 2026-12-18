@@ -1,0 +1,99 @@
+# Patterns journal
+
+A running record of solutions that recur across Travis's database apps
+(Periodic Lab, Bandscope, and whatever comes next), and of the places
+where implementations diverge and why. The point is evidence: if a
+shared framework is ever extracted (after roughly eight apps — explicitly
+not now), it should be based on what actually repeated, not on guesses.
+
+Format: dated entry, pattern name, where used, divergence notes.
+
+---
+
+## 2026-12-18 — Overlay data lifecycle
+
+**Pattern.** Curated collections are seed files in git plus an optional
+gitignored user overlay (`*-user.csv`), merged by stable key with the
+user layer winning — a union filesystem with copy-on-write for rows.
+Add → user layer only. Edit a seed row → full-row override in the user
+layer, seed file untouched. Delete a seed row → tombstone (`_deleted=1`)
+in the overlay; delete your own row → gone. The database is the working
+store; files are import/export artifacts moved deliberately: first-run
+auto-load only, then explicit Reload (merge-with-preview diff),
+destructive Reset, Export overlay vs Export-to-seed, `apply-overlay`
+CLI flattening the overlay into the seed files for contribution back to
+GitHub, and a per-collection dirty indicator (rows differing from files,
+last export/reload).
+
+**Where used.** Bandscope `feat/settings-overlay-crud` (allocations,
+receivers, shortwave_bands, notable; CRUD UI for notable as proving
+ground). Periodic Lab: designed in `periodic-lab-seed-cli-design.md`,
+implementation queued; its seed/snapshot/pubchem tiers and `locked`
+rows are the same instinct in an earlier form.
+
+**Divergence.** Periodic Lab currently reconciles seed files on every
+startup; Bandscope now loads first-run-only. Travis's lifecycle
+refinement (2026-12-18) supersedes every-startup reconciliation —
+Periodic Lab should converge to first-run + explicit reload when its
+seed CLI is built. Periodic Lab also has fetch-from-network sources
+(PubChem/NIST/Materials Project) that Bandscope lacks: its `fetch` verb
+writes reviewable files, then the same seed/overlay lifecycle applies.
+Bandscope's logbook is pure user data (DB only, CSV/ADIF export, never
+seed files); Periodic Lab has no user data yet. Same lifecycle, opposite
+default for what dumps into git.
+
+## 2026-12-18 — Stack boilerplate
+
+**Pattern.** Rust backend (axum + tokio + sqlx/SQLite, dotenvy, embedded
+migrations via `sqlx::migrate!`), SvelteKit frontend as a static SPA
+(adapter-static, Svelte 5 runes, hand-written CSS, dark theme, cyan
+accent), two-target Dockerfile (api + nginx web proxying `/api`),
+docker-compose with named volumes, vite dev proxy `/api` → `:3000`,
+hand-rolled CLI dispatch in `main.rs`. Schema kept Postgres-portable;
+SQLite is the working store.
+
+**Where used.** Periodic Lab (origin), Bandscope (copied deliberately to
+match stack and feel).
+
+**Divergence.** Periodic Lab embeds some seed data at compile time and
+copies `data/` into the api image; Bandscope now also copies `data/` to
+runtime and mounts a volume over it so overlay exports survive rebuilds
+(with the documented shadowing caveat). Periodic Lab may adopt clap for
+its larger CLI surface; Bandscope's four verbs stay hand-rolled — revisit
+if the verb count grows.
+
+## 2026-12-18 — Deep-linking into an explorer
+
+**Pattern.** The main explorer view accepts URL query parameters for
+view state (Bandscope: `/?freq=&low=&high=&mode=&station=&log=1`), so
+guide tiles, list entries, and bookmarks link straight to a tuned view,
+including opening a prefilled form. Invalid params are ignored/clamped,
+never fatal. Manual interaction clears deep-link prefill state.
+
+**Where used.** Bandscope Shortwave Guide → Spectrum Explorer
+(`feat/shortwave-guide`). Periodic Lab has the same shape in places
+(`/compare?a=Fe&b=Cu`, glossary anchors).
+
+**Divergence.** Bandscope encodes a continuous view window (log-scale
+frequency range); Periodic Lab encodes discrete entity selection.
+Shared lesson: the URL is the cheapest inter-page API — design it
+before the second page exists.
+
+## 2026-12-18 — CRUD-ready curated rows
+
+**Pattern.** Curated/reference rows carry a stable identity separate
+from display name (slug), an origin marker (`source`: seed/user, or
+seed/snapshot/pubchem tiers), and a `locked` flag meaning "never
+overwrite this hand-edited row." Seed reconciliation respects origin
+and lock from day one, before any CRUD UI exists, so adding the UI
+later is screens, not schema surgery. Keys are never recycled;
+renaming is delete-plus-add.
+
+**Where used.** Bandscope notable frequencies (slug/source/locked in
+migration 002, before the Settings UI in 003). Periodic Lab molecules
+(`source` tiers, migration 017), isotopes/descriptions (`locked`).
+
+**Divergence.** Bandscope's tombstone state lives in the overlay file
+and DB (`deleted` column); Periodic Lab has no deletion story yet for
+curated rows — additive-only seeding. When Periodic Lab gains CRUD, the
+overlay tombstone is the candidate pattern to adopt.

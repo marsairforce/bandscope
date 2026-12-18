@@ -1,0 +1,381 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import {
+		NOTABLE_CATEGORIES,
+		createNotable,
+		deleteNotable,
+		fetchCollections,
+		fetchNotable,
+		notableCategoryLabel,
+		restoreNotable,
+		settingsExport,
+		settingsReload,
+		settingsReset,
+		updateNotable,
+		type CollectionDiff,
+		type CollectionStatus,
+		type NotableCategory,
+		type NotableFrequency,
+		type NotableInput
+	} from '../../lib/api';
+
+	let collections = $state<CollectionStatus[]>([]);
+	let notable = $state<NotableFrequency[]>([]);
+	let error = $state('');
+	let notice = $state('');
+	let busy = $state(false);
+
+	let editing = $state<string | null>(null); // slug, or 'new'
+	let form = $state<NotableInput>(blankForm());
+
+	let preview = $state<{ collection: string; diff: CollectionDiff } | null>(null);
+
+	function blankForm(): NotableInput {
+		return {
+			slug: '',
+			name: '',
+			freq_hz: 0,
+			mode: '',
+			category: 'utility' as NotableCategory,
+			location: '',
+			description: '',
+			schedule: ''
+		};
+	}
+
+	async function refresh() {
+		[collections, notable] = await Promise.all([fetchCollections(), fetchNotable(true)]);
+	}
+
+	onMount(async () => {
+		try {
+			await refresh();
+		} catch (e) {
+			error = String(e);
+		}
+	});
+
+	async function run(action: () => Promise<string>) {
+		busy = true;
+		error = '';
+		notice = '';
+		try {
+			notice = await action();
+			await refresh();
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	function fmtWhen(unix: number | null): string {
+		return unix ? new Date(unix * 1000).toLocaleString() : 'never';
+	}
+
+	function startEdit(n: NotableFrequency) {
+		editing = n.slug;
+		form = {
+			slug: n.slug,
+			name: n.name,
+			freq_hz: n.freq_hz,
+			mode: n.mode,
+			category: n.category,
+			location: n.location,
+			description: n.description,
+			schedule: n.schedule
+		};
+	}
+
+	async function save() {
+		await run(async () => {
+			if (editing === 'new') {
+				const created = await createNotable(form);
+				editing = null;
+				return `Added ${created.name} to the user layer. Export the overlay to persist it to a file.`;
+			}
+			const updated = await updateNotable(editing!, form);
+			editing = null;
+			return `Saved ${updated.name} (copy-on-write: seed row untouched, your version is in the user layer).`;
+		});
+	}
+
+	async function remove(n: NotableFrequency) {
+		const msg =
+			n.source === 'seed'
+				? `Delete "${n.name}"? It will be tombstoned in the user layer; the seed row stays in the seed file and can be restored.`
+				: `Delete "${n.name}"?`;
+		if (!confirm(msg)) return;
+		await run(async () => {
+			await deleteNotable(n.slug);
+			return `Deleted ${n.name}.`;
+		});
+	}
+
+	async function reloadPreview(collection: string) {
+		await run(async () => {
+			const r = await settingsReload(collection, true);
+			preview = { collection, diff: r.results[0].diff };
+			return '';
+		});
+	}
+
+	async function reloadApply(collection: string) {
+		await run(async () => {
+			const r = await settingsReload(collection, false);
+			const d = r.results[0].diff;
+			preview = null;
+			return `Reloaded ${collection}: ${d.added.length} added, ${d.updated.length} updated, ${d.removed.length} removed.`;
+		});
+	}
+
+	async function reset(collection: string) {
+		if (
+			!confirm(
+				`Reset ${collection} to the seed file? This discards user-layer edits in the database (overlay file is ignored, not deleted).`
+			)
+		)
+			return;
+		await run(async () => {
+			const r = await settingsReset(collection);
+			return `Reset ${collection} to seed (${r.results[0].rows} rows).`;
+		});
+	}
+
+	async function exportMode(collection: string, mode: 'overlay' | 'seed') {
+		await run(async () => {
+			const r = await settingsExport(collection, mode);
+			const res = r.results[0];
+			return `Wrote ${res.rows_written} rows to ${res.path}.`;
+		});
+	}
+</script>
+
+<h1>Settings — data collections</h1>
+<p class="muted">
+	The database is the working store. Seed CSVs live in git; your edits live in the user layer and
+	are written to gitignored <span class="mono">*-user.csv</span> overlay files only when you export.
+	Nothing reloads on startup after the first run — reload and export are deliberate actions here.
+</p>
+
+{#if error}<p class="error">{error}</p>{/if}
+{#if notice}<p class="notice">{notice}</p>{/if}
+
+<section class="panel">
+	<h2>Collections</h2>
+	<table>
+		<thead>
+			<tr>
+				<th>Collection</th><th>Rows</th><th>User</th><th>Tombstoned</th><th>State</th>
+				<th>Last export</th><th>Last reload</th><th>Actions</th>
+			</tr>
+		</thead>
+		<tbody>
+			{#each collections as c (c.name)}
+				<tr>
+					<td>
+						<strong>{c.name}</strong><br />
+						<span class="muted mono small">{c.file} + {c.overlay_file}</span>
+					</td>
+					<td>{c.rows}</td>
+					<td>{c.user_rows}</td>
+					<td>{c.tombstoned}</td>
+					<td>
+						{#if c.dirty}
+							<span class="badge dirty">{c.differing_rows} row(s) differ from files</span>
+						{:else}
+							<span class="badge clean">in sync</span>
+						{/if}
+					</td>
+					<td class="small">{fmtWhen(c.last_export_unix)}</td>
+					<td class="small">{fmtWhen(c.last_reload_unix)}</td>
+					<td class="actions">
+						<button disabled={busy} onclick={() => reloadPreview(c.name)}>Reload…</button>
+						<button disabled={busy} onclick={() => exportMode(c.name, 'overlay')}>
+							Export overlay
+						</button>
+						<button disabled={busy} onclick={() => exportMode(c.name, 'seed')}>
+							Export to seed
+						</button>
+						<button class="danger" disabled={busy} onclick={() => reset(c.name)}>Reset</button>
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+	<p class="muted small">
+		<strong>Reload</strong> merges seed + overlay files into the database (preview first).
+		<strong>Export overlay</strong> writes your layer to the gitignored user file.
+		<strong>Export to seed</strong> writes the current visible rows into the seed file itself — for
+		preparing a contribution. <strong>Reset</strong> is destructive: seed file only, overlay ignored.
+		To flatten an overlay into the seed file from the CLI: <span class="mono">bandscope apply-overlay</span>.
+	</p>
+</section>
+
+{#if preview}
+	<section class="panel preview">
+		<h2>Reload preview — {preview.collection}</h2>
+		<p>
+			{preview.diff.added.length} added, {preview.diff.updated.length} updated,
+			{preview.diff.removed.length} removed, {preview.diff.unchanged} unchanged.
+		</p>
+		{#if preview.diff.added.length}<p class="mono small">+ {preview.diff.added.join(', ')}</p>{/if}
+		{#if preview.diff.updated.length}<p class="mono small">~ {preview.diff.updated.join(', ')}</p>{/if}
+		{#if preview.diff.removed.length}<p class="mono small">− {preview.diff.removed.join(', ')}</p>{/if}
+		<button class="primary" disabled={busy} onclick={() => reloadApply(preview!.collection)}>
+			Apply reload
+		</button>
+		<button disabled={busy} onclick={() => (preview = null)}>Cancel</button>
+	</section>
+{/if}
+
+<section class="panel">
+	<div class="head">
+		<h2>Notable frequencies</h2>
+		<button
+			class="primary"
+			disabled={busy}
+			onclick={() => {
+				editing = 'new';
+				form = blankForm();
+			}}>Add station</button
+		>
+	</div>
+
+	{#if editing}
+		<form
+			class="edit-form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				save();
+			}}
+		>
+			<label>Name <input bind:value={form.name} required /></label>
+			<label>
+				Slug
+				<input bind:value={form.slug} disabled={editing !== 'new'} placeholder="auto from name" />
+			</label>
+			<label>Frequency (Hz) <input type="number" step="any" bind:value={form.freq_hz} required /></label>
+			<label>Mode <input bind:value={form.mode} placeholder="CW, USB, FT8…" /></label>
+			<label>
+				Category
+				<select bind:value={form.category}>
+					{#each NOTABLE_CATEGORIES as c (c.id)}<option value={c.id}>{c.label}</option>{/each}
+				</select>
+			</label>
+			<label>Location <input bind:value={form.location} /></label>
+			<label class="wide">Description <textarea bind:value={form.description} rows="2"></textarea></label>
+			<label class="wide">Schedule <input bind:value={form.schedule} /></label>
+			<div class="wide">
+				<button class="primary" disabled={busy} type="submit">Save</button>
+				<button disabled={busy} type="button" onclick={() => (editing = null)}>Cancel</button>
+			</div>
+		</form>
+	{/if}
+
+	<table>
+		<thead>
+			<tr><th>Frequency</th><th>Name</th><th>Mode</th><th>Category</th><th>Origin</th><th></th></tr>
+		</thead>
+		<tbody>
+			{#each notable as n (n.slug)}
+				<tr class:tombstoned={n.deleted !== 0}>
+					<td class="mono">{n.freq_hz.toLocaleString()} Hz</td>
+					<td>{n.name}<br /><span class="muted small">{n.location}</span></td>
+					<td>{n.mode}</td>
+					<td>{notableCategoryLabel(n.category)}</td>
+					<td>
+						{#if n.deleted !== 0}
+							<span class="badge tomb">tombstoned</span>
+						{:else}
+							<span class="badge {n.source}">{n.source}</span>
+						{/if}
+					</td>
+					<td class="actions">
+						{#if n.deleted !== 0}
+							<button
+								disabled={busy}
+								onclick={() =>
+									run(async () => {
+										await restoreNotable(n.slug);
+										return `Restored ${n.name}.`;
+									})}>Restore</button
+							>
+						{:else}
+							<button disabled={busy} onclick={() => startEdit(n)}>Edit</button>
+							<button class="danger" disabled={busy} onclick={() => remove(n)}>Delete</button>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+</section>
+
+<style>
+	section {
+		margin-bottom: 1.25rem;
+	}
+	.head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+	}
+	.small {
+		font-size: 0.82rem;
+	}
+	.actions {
+		white-space: nowrap;
+	}
+	.actions button {
+		margin-right: 0.35rem;
+		margin-bottom: 0.35rem;
+	}
+	.badge {
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		padding: 0.1rem 0.55rem;
+		font-size: 0.78rem;
+	}
+	.badge.dirty {
+		color: #fbbf24;
+		border-color: #92400e;
+	}
+	.badge.clean {
+		color: #34d399;
+	}
+	.badge.user {
+		color: var(--accent);
+	}
+	.badge.tomb {
+		color: var(--danger);
+	}
+	tr.tombstoned {
+		opacity: 0.55;
+	}
+	.error {
+		color: var(--danger);
+	}
+	.notice {
+		color: #34d399;
+	}
+	.edit-form {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+		gap: 0.8rem;
+		margin-bottom: 1rem;
+	}
+	.edit-form label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		font-size: 0.88rem;
+		color: var(--muted);
+	}
+	.edit-form .wide {
+		grid-column: 1 / -1;
+	}
+	button.danger {
+		color: var(--danger);
+	}
+</style>

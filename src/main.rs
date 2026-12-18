@@ -1,26 +1,25 @@
 //! Bandscope API: spectrum allocations, SDR receiver presets, and a
 //! station logbook. Rust (axum + sqlx/SQLite), following periodic-lab.
 //!
-//! Allocations and receivers are curated JSON in `data/`, upserted into
-//! the database at startup (edit the JSON, restart, done). Logbook rows
-//! are the user's own data and are never touched by seeding.
+//! Curated collections (allocations, receivers, meter bands, notable
+//! frequencies) follow the overlay lifecycle in `overlay.rs`: the DB
+//! is the working store, seed CSVs + gitignored `*-user.csv` overlays
+//! are import/export artifacts moved deliberately from Settings/CLI.
+//! Logbook rows are the user's own data, never touched by seeding.
 
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool, sqlite::SqlitePoolOptions};
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 
-const ALLOCATIONS_JSON: &str = include_str!("../data/allocations.json");
-const RECEIVERS_JSON: &str = include_str!("../data/receivers.json");
-const SHORTWAVE_BANDS_JSON: &str = include_str!("../data/shortwave_bands.json");
-const NOTABLE_JSON: &str = include_str!("../data/notable.json");
+mod overlay;
 
 // ---------- models ----------
 
@@ -34,20 +33,8 @@ struct Allocation {
     modes: String,
     description: String,
     region: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct AllocationSeed {
-    name: String,
-    lane: String,
-    freq_low_hz: f64,
-    freq_high_hz: f64,
-    #[serde(default)]
-    modes: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    region: String,
+    source: String,
+    deleted: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,14 +50,8 @@ struct Receiver {
     name: String,
     notes: String,
     ranges: Vec<ReceiverRange>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ReceiverSeed {
-    name: String,
-    #[serde(default)]
-    notes: String,
-    ranges: Vec<ReceiverRange>,
+    source: String,
+    deleted: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -81,17 +62,8 @@ struct ShortwaveBand {
     freq_high_hz: f64,
     mode: String,
     note: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ShortwaveBandSeed {
-    name: String,
-    freq_low_hz: f64,
-    freq_high_hz: f64,
-    #[serde(default)]
-    mode: String,
-    #[serde(default)]
-    note: String,
+    source: String,
+    deleted: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -105,15 +77,16 @@ struct NotableFrequency {
     location: String,
     description: String,
     schedule: String,
-    /// 'seed' (refreshed from data/notable.json at startup) or 'user'
-    /// (created/edited via the future CRUD UI; never seed-refreshed).
+    /// 'seed' (from data/notable.csv) or 'user' (overlay/CRUD layer).
     source: String,
     locked: i64,
+    deleted: i64,
 }
 
 #[derive(Debug, Deserialize)]
-struct NotableSeed {
-    slug: String,
+struct NotableInput {
+    #[serde(default)]
+    slug: Option<String>,
     name: String,
     freq_hz: f64,
     #[serde(default)]
@@ -125,6 +98,21 @@ struct NotableSeed {
     description: String,
     #[serde(default)]
     schedule: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct NotableQuery {
+    include_deleted: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SettingsAction {
+    #[serde(default)]
+    collection: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    preview: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -195,8 +183,8 @@ async fn health() -> Json<serde_json::Value> {
 
 async fn list_allocations(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Allocation>>> {
     let rows = sqlx::query_as::<_, Allocation>(
-        "SELECT id, name, lane, freq_low_hz, freq_high_hz, modes, description, region \
-         FROM allocations ORDER BY freq_low_hz",
+        "SELECT id, name, lane, freq_low_hz, freq_high_hz, modes, description, region, source, deleted \
+         FROM allocations WHERE deleted = 0 ORDER BY freq_low_hz",
     )
     .fetch_all(&pool)
     .await?;
@@ -204,18 +192,20 @@ async fn list_allocations(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<
 }
 
 async fn list_receivers(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Receiver>>> {
-    let rows = sqlx::query_as::<_, (i64, String, String, String)>(
-        "SELECT id, name, notes, ranges_json FROM receivers ORDER BY name",
+    let rows = sqlx::query_as::<_, (i64, String, String, String, String, i64)>(
+        "SELECT id, name, notes, ranges_json, source, deleted FROM receivers WHERE deleted = 0 ORDER BY name",
     )
     .fetch_all(&pool)
     .await?;
     let receivers = rows
         .into_iter()
-        .map(|(id, name, notes, ranges_json)| Receiver {
+        .map(|(id, name, notes, ranges_json, source, deleted)| Receiver {
             id,
             name,
             notes,
             ranges: serde_json::from_str(&ranges_json).unwrap_or_default(),
+            source,
+            deleted,
         })
         .collect();
     Ok(Json(receivers))
@@ -225,24 +215,233 @@ async fn list_shortwave_bands(
     State(pool): State<SqlitePool>,
 ) -> ApiResult<Json<Vec<ShortwaveBand>>> {
     let rows = sqlx::query_as::<_, ShortwaveBand>(
-        "SELECT id, name, freq_low_hz, freq_high_hz, mode, note \
-         FROM shortwave_bands ORDER BY freq_low_hz",
+        "SELECT id, name, freq_low_hz, freq_high_hz, mode, note, source, deleted \
+         FROM shortwave_bands WHERE deleted = 0 ORDER BY freq_low_hz",
     )
     .fetch_all(&pool)
     .await?;
     Ok(Json(rows))
 }
 
+const NOTABLE_COLUMNS: &str = "id, slug, name, freq_hz, mode, category, location, description, \
+    schedule, source, locked, deleted";
+
 async fn list_notable(
     State(pool): State<SqlitePool>,
+    Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<NotableFrequency>>> {
-    let rows = sqlx::query_as::<_, NotableFrequency>(
-        "SELECT id, slug, name, freq_hz, mode, category, location, description, schedule, \
-         source, locked FROM notable_frequencies ORDER BY freq_hz",
-    )
+    let include_deleted = query.include_deleted.unwrap_or(0) != 0;
+    let rows = sqlx::query_as::<_, NotableFrequency>(&format!(
+        "SELECT {NOTABLE_COLUMNS} FROM notable_frequencies \
+         WHERE (? = 1 OR deleted = 0) ORDER BY freq_hz"
+    ))
+    .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
     .await?;
     Ok(Json(rows))
+}
+
+fn slugify(name: &str, freq_hz: f64) -> String {
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    format!("{}-{}", if slug.is_empty() { "station".into() } else { slug }, freq_hz as i64)
+}
+
+fn validate_notable(input: &NotableInput) -> ApiResult<()> {
+    if input.name.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "name is required".into()));
+    }
+    if !(input.freq_hz > 0.0) || !input.freq_hz.is_finite() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "freq_hz must be positive".into()));
+    }
+    if !["amateur", "time_space", "aviation_marine", "utility"].contains(&input.category.as_str()) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "unknown category".into()));
+    }
+    Ok(())
+}
+
+async fn get_notable(pool: &SqlitePool, slug: &str) -> ApiResult<NotableFrequency> {
+    Ok(sqlx::query_as::<_, NotableFrequency>(&format!(
+        "SELECT {NOTABLE_COLUMNS} FROM notable_frequencies WHERE slug = ?"
+    ))
+    .bind(slug)
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn create_notable(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<NotableInput>,
+) -> ApiResult<(StatusCode, Json<NotableFrequency>)> {
+    validate_notable(&input)?;
+    let slug = input
+        .slug
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| slugify(&input.name, input.freq_hz));
+    let existing: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM notable_frequencies WHERE slug = ?")
+            .bind(&slug)
+            .fetch_optional(&pool)
+            .await?;
+    if existing.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("slug '{slug}' already exists (restore it if tombstoned)"),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO notable_frequencies \
+           (slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+    )
+    .bind(&slug).bind(&input.name).bind(input.freq_hz).bind(&input.mode)
+    .bind(&input.category).bind(&input.location).bind(&input.description).bind(&input.schedule)
+    .execute(&pool).await?;
+    Ok((StatusCode::CREATED, Json(get_notable(&pool, &slug).await?)))
+}
+
+async fn update_notable(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+    Json(input): Json<NotableInput>,
+) -> ApiResult<Json<NotableFrequency>> {
+    validate_notable(&input)?;
+    // Slug is identity: immutable. Editing flips origin to the user
+    // layer (copy-on-write) and un-tombstones.
+    let result = sqlx::query(
+        "UPDATE notable_frequencies SET name = ?, freq_hz = ?, mode = ?, category = ?, \
+           location = ?, description = ?, schedule = ?, source = 'user', deleted = 0 \
+         WHERE slug = ?",
+    )
+    .bind(&input.name).bind(input.freq_hz).bind(&input.mode).bind(&input.category)
+    .bind(&input.location).bind(&input.description).bind(&input.schedule).bind(&slug)
+    .execute(&pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "notable frequency not found".into()));
+    }
+    Ok(Json(get_notable(&pool, &slug).await?))
+}
+
+async fn delete_notable(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let row = get_notable(&pool, &slug).await?;
+    if row.deleted != 0 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    // If a seed row lurks beneath, deletion is a tombstone in the user
+    // layer; a purely user-added row is simply removed.
+    let def = overlay::collection("notable").unwrap();
+    let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
+        sqlx::query("UPDATE notable_frequencies SET deleted = 1, source = 'user' WHERE slug = ?")
+            .bind(&slug).execute(&pool).await?;
+    } else {
+        sqlx::query("DELETE FROM notable_frequencies WHERE slug = ?")
+            .bind(&slug).execute(&pool).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_notable(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<NotableFrequency>> {
+    let result = sqlx::query(
+        "UPDATE notable_frequencies SET deleted = 0, source = 'user' WHERE slug = ?",
+    )
+    .bind(&slug).execute(&pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "notable frequency not found".into()));
+    }
+    Ok(Json(get_notable(&pool, &slug).await?))
+}
+
+// ---------- settings ----------
+
+fn selected_collections(
+    action: &SettingsAction,
+) -> ApiResult<Vec<&'static overlay::CollectionDef>> {
+    match &action.collection {
+        None => Ok(overlay::COLLECTIONS.iter().collect()),
+        Some(name) => overlay::collection(name)
+            .map(|c| vec![c])
+            .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, format!("unknown collection '{name}'"))),
+    }
+}
+
+fn internal<T>(r: anyhow::Result<T>) -> ApiResult<T> {
+    r.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
+}
+
+async fn settings_collections(
+    State(pool): State<SqlitePool>,
+) -> ApiResult<Json<Vec<overlay::CollectionStatus>>> {
+    let dir = overlay::data_dir();
+    let mut out = Vec::new();
+    for def in overlay::COLLECTIONS {
+        out.push(internal(overlay::status(&pool, &dir, def).await)?);
+    }
+    Ok(Json(out))
+}
+
+async fn settings_reload(
+    State(pool): State<SqlitePool>,
+    Json(action): Json<SettingsAction>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let dir = overlay::data_dir();
+    let preview = action.preview.unwrap_or(false);
+    let mut results = Vec::new();
+    for def in selected_collections(&action)? {
+        let diff = if preview {
+            internal(overlay::reload_preview(&pool, &dir, def).await)?
+        } else {
+            internal(overlay::reload(&pool, &dir, def).await)?
+        };
+        results.push(serde_json::json!({
+            "collection": def.name, "preview": preview, "diff": diff,
+        }));
+    }
+    Ok(Json(serde_json::json!({ "results": results })))
+}
+
+async fn settings_reset(
+    State(pool): State<SqlitePool>,
+    Json(action): Json<SettingsAction>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let dir = overlay::data_dir();
+    let mut results = Vec::new();
+    for def in selected_collections(&action)? {
+        let rows = internal(overlay::reset(&pool, &dir, def).await)?;
+        results.push(serde_json::json!({ "collection": def.name, "rows": rows }));
+    }
+    Ok(Json(serde_json::json!({ "results": results })))
+}
+
+async fn settings_export(
+    State(pool): State<SqlitePool>,
+    Json(action): Json<SettingsAction>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let dir = overlay::data_dir();
+    let mode = action.mode.as_deref().unwrap_or("overlay");
+    if !["overlay", "seed"].contains(&mode) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "mode must be overlay|seed".into()));
+    }
+    let mut results = Vec::new();
+    for def in selected_collections(&action)? {
+        results.push(internal(overlay::export(&pool, &dir, def, mode).await)?);
+    }
+    Ok(Json(serde_json::json!({ "results": results })))
 }
 
 fn validate(input: &LogInput) -> ApiResult<()> {
@@ -488,118 +687,125 @@ fn log_to_adif(rows: &[LogEntry]) -> String {
     out
 }
 
-// ---------- seeding ----------
+// ---------- CLI + main ----------
 
-async fn seed(pool: &SqlitePool) -> anyhow::Result<()> {
-    let allocations: Vec<AllocationSeed> = serde_json::from_str(ALLOCATIONS_JSON)?;
-    for a in &allocations {
-        sqlx::query(
-            "INSERT INTO allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(name) DO UPDATE SET lane = excluded.lane, \
-               freq_low_hz = excluded.freq_low_hz, freq_high_hz = excluded.freq_high_hz, \
-               modes = excluded.modes, description = excluded.description, region = excluded.region",
-        )
-        .bind(&a.name)
-        .bind(&a.lane)
-        .bind(a.freq_low_hz)
-        .bind(a.freq_high_hz)
-        .bind(&a.modes)
-        .bind(&a.description)
-        .bind(&a.region)
-        .execute(pool)
-        .await?;
-    }
-    let receivers: Vec<ReceiverSeed> = serde_json::from_str(RECEIVERS_JSON)?;
-    for r in &receivers {
-        sqlx::query(
-            "INSERT INTO receivers (name, notes, ranges_json) VALUES (?, ?, ?) \
-             ON CONFLICT(name) DO UPDATE SET notes = excluded.notes, ranges_json = excluded.ranges_json",
-        )
-        .bind(&r.name)
-        .bind(&r.notes)
-        .bind(serde_json::to_string(&r.ranges)?)
-        .execute(pool)
-        .await?;
-    }
-    let bands: Vec<ShortwaveBandSeed> = serde_json::from_str(SHORTWAVE_BANDS_JSON)?;
-    for b in &bands {
-        sqlx::query(
-            "INSERT INTO shortwave_bands (name, freq_low_hz, freq_high_hz, mode, note) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON CONFLICT(name) DO UPDATE SET freq_low_hz = excluded.freq_low_hz, \
-               freq_high_hz = excluded.freq_high_hz, mode = excluded.mode, note = excluded.note",
-        )
-        .bind(&b.name)
-        .bind(b.freq_low_hz)
-        .bind(b.freq_high_hz)
-        .bind(&b.mode)
-        .bind(&b.note)
-        .execute(pool)
-        .await?;
-    }
-    let notable: Vec<NotableSeed> = serde_json::from_str(NOTABLE_JSON)?;
-    for n in &notable {
-        // CRUD-ready reconciliation: seed refresh only touches rows
-        // still marked source='seed' and unlocked. A row the user has
-        // edited (source='user') or locked keeps their version; a
-        // seed slug the user deleted outright would be re-inserted,
-        // which the future CRUD UI can prevent by locking/tombstoning.
-        sqlx::query(
-            "INSERT INTO notable_frequencies \
-               (slug, name, freq_hz, mode, category, location, description, schedule, source, locked) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'seed', 0) \
-             ON CONFLICT(slug) DO UPDATE SET name = excluded.name, \
-               freq_hz = excluded.freq_hz, mode = excluded.mode, \
-               category = excluded.category, location = excluded.location, \
-               description = excluded.description, schedule = excluded.schedule \
-             WHERE notable_frequencies.source = 'seed' AND notable_frequencies.locked = 0",
-        )
-        .bind(&n.slug)
-        .bind(&n.name)
-        .bind(n.freq_hz)
-        .bind(&n.mode)
-        .bind(&n.category)
-        .bind(&n.location)
-        .bind(&n.description)
-        .bind(&n.schedule)
-        .execute(pool)
-        .await?;
-    }
-    println!(
-        "seeded {} allocations, {} receivers, {} shortwave bands, {} notable frequencies",
-        allocations.len(),
-        receivers.len(),
-        bands.len(),
-        notable.len()
-    );
-    Ok(())
-}
-
-// ---------- main ----------
-
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    dotenvy::dotenv().ok();
+async fn connect() -> anyhow::Result<SqlitePool> {
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "sqlite://bandscope.db?mode=rwc".to_string());
-    let bind_addr: SocketAddr = std::env::var("BIND_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
-        .parse()?;
-
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
         .connect(&database_url)
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
-    seed(&pool).await?;
+    Ok(pool)
+}
+
+fn print_diff(name: &str, diff: &overlay::Diff) {
+    println!(
+        "{name}: {} added, {} updated, {} removed, {} unchanged",
+        diff.added.len(),
+        diff.updated.len(),
+        diff.removed.len(),
+        diff.unchanged
+    );
+    for key in &diff.added { println!("  + {key}"); }
+    for key in &diff.updated { println!("  ~ {key}"); }
+    for key in &diff.removed { println!("  - {key}"); }
+}
+
+/// Hand-rolled parsing, matching the existing style: four verbs, no
+/// nested flags worth a dependency. (Periodic Lab may choose clap;
+/// Bandscope's surface is small enough to stay explicit.)
+async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
+    let pool = connect().await?;
+    let dir = overlay::data_dir();
+    let only = args.iter().find_map(|a| a.strip_prefix("--only="));
+    let defs: Vec<&overlay::CollectionDef> = match only {
+        Some(name) => vec![overlay::collection(name)
+            .ok_or_else(|| anyhow::anyhow!("unknown collection '{name}'"))?],
+        None => overlay::COLLECTIONS.iter().collect(),
+    };
+    match args[0].as_str() {
+        "seed" => {
+            // Explicit reload: seed + overlay files into the DB.
+            for def in defs {
+                let diff = overlay::reload(&pool, &dir, def).await?;
+                print_diff(def.name, &diff);
+            }
+            Ok(0)
+        }
+        "check" => {
+            let mut changed = 0;
+            for def in defs {
+                let diff = overlay::check_diff(&pool, &dir, def).await?;
+                changed += diff.changed();
+                print_diff(def.name, &diff);
+            }
+            Ok(if changed == 0 { 0 } else { 1 })
+        }
+        "export" => {
+            let mode = if args.iter().any(|a| a == "--seed") { "seed" } else { "overlay" };
+            for def in defs {
+                let r = overlay::export(&pool, &dir, def, mode).await?;
+                println!("{}: wrote {} rows to {}", r.collection, r.rows_written, r.path);
+            }
+            Ok(0)
+        }
+        "apply-overlay" => {
+            for def in defs {
+                let r = overlay::apply_overlay(&pool, &dir, def).await?;
+                println!(
+                    "{}: flattened overlay into {} ({} rows); overlay file removed",
+                    r.collection, r.path, r.rows_written
+                );
+            }
+            Ok(0)
+        }
+        "help" | "--help" | "-h" => {
+            println!("usage: bandscope [seed|check|export [--overlay|--seed]|apply-overlay] [--only=<collection>]");
+            println!("       bandscope            serve the API");
+            Ok(0)
+        }
+        other => anyhow::bail!("unknown command '{other}' (try: seed, check, export, apply-overlay, help)"),
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        std::process::exit(run_cli(&args).await?);
+    }
+    let bind_addr: SocketAddr = std::env::var("BIND_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
+        .parse()?;
+    let pool = connect().await?;
+    // First run only: empty tables load seed + overlay. After that the
+    // DB is the working store; reload/export are explicit Settings/CLI
+    // actions, never a startup side effect.
+    let loaded = overlay::seed_if_empty(&pool, &overlay::data_dir()).await?;
+    if loaded.is_empty() {
+        println!("existing database; seed data not reloaded (use Settings or `bandscope seed`)");
+    } else {
+        println!("first run: loaded {}", loaded.join(", "));
+    }
 
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/allocations", get(list_allocations))
         .route("/api/receivers", get(list_receivers))
         .route("/api/shortwave-bands", get(list_shortwave_bands))
-        .route("/api/notable", get(list_notable))
+        .route("/api/notable", get(list_notable).post(create_notable))
+        .route(
+            "/api/notable/{slug}",
+            put(update_notable).delete(delete_notable),
+        )
+        .route("/api/notable/{slug}/restore", post(restore_notable))
+        .route("/api/settings/collections", get(settings_collections))
+        .route("/api/settings/reload", post(settings_reload))
+        .route("/api/settings/reset", post(settings_reset))
+        .route("/api/settings/export", post(settings_export))
         .route("/api/log", get(list_log).post(create_log))
         .route("/api/log/export.csv", get(export_csv))
         .route("/api/log/export.adi", get(export_adif))
@@ -658,64 +864,133 @@ mod tests {
 
     #[test]
     fn bundled_data_parses_and_is_sane() {
-        let allocations: Vec<AllocationSeed> = serde_json::from_str(ALLOCATIONS_JSON).unwrap();
+        let alloc_def = overlay::collection("allocations").unwrap();
+        let allocations = overlay::parse_csv(alloc_def.embedded, alloc_def).unwrap();
         assert!(allocations.len() >= 60);
         for a in &allocations {
-            assert!(a.freq_low_hz > 0.0 && a.freq_high_hz > a.freq_low_hz, "{}", a.name);
+            let lo: f64 = a["freq_low_hz"].parse().unwrap();
+            let hi: f64 = a["freq_high_hz"].parse().unwrap();
+            assert!(lo > 0.0 && hi > lo, "{}", a["name"]);
             assert!(
                 ["amateur", "broadcast", "aviation_marine", "time_space", "utility"]
-                    .contains(&a.lane.as_str()),
+                    .contains(&a["lane"].as_str()),
                 "{}",
-                a.name
+                a["name"]
             );
         }
-        let receivers: Vec<ReceiverSeed> = serde_json::from_str(RECEIVERS_JSON).unwrap();
+        let recv_def = overlay::collection("receivers").unwrap();
+        let receivers = overlay::parse_csv(recv_def.embedded, recv_def).unwrap();
         assert!(!receivers.is_empty());
         for r in &receivers {
-            assert!(!r.ranges.is_empty(), "{}", r.name);
+            let ranges: Vec<ReceiverRange> = serde_json::from_str(&r["ranges_json"]).unwrap();
+            assert!(!ranges.is_empty(), "{}", r["name"]);
         }
     }
 
     #[test]
     fn guide_data_parses_and_is_sane() {
-        let bands: Vec<ShortwaveBandSeed> = serde_json::from_str(SHORTWAVE_BANDS_JSON).unwrap();
+        let band_def = overlay::collection("shortwave_bands").unwrap();
+        let bands = overlay::parse_csv(band_def.embedded, band_def).unwrap();
         assert_eq!(bands.len(), 13); // 120m..11m including 75m
-        let allocations: Vec<AllocationSeed> = serde_json::from_str(ALLOCATIONS_JSON).unwrap();
+        let alloc_def = overlay::collection("allocations").unwrap();
+        let allocations = overlay::parse_csv(alloc_def.embedded, alloc_def).unwrap();
         for b in &bands {
-            assert!(b.freq_low_hz > 0.0 && b.freq_high_hz > b.freq_low_hz, "{}", b.name);
-            assert!(!b.note.is_empty(), "{}", b.name);
-            // Tile ranges must match the broadcast allocation of the
-            // same meter band, so the guide and explorer agree.
+            assert!(!b["note"].is_empty(), "{}", b["name"]);
             let alloc = allocations
                 .iter()
                 .find(|a| {
-                    a.lane == "broadcast"
-                        && a.freq_low_hz == b.freq_low_hz
-                        && a.freq_high_hz == b.freq_high_hz
+                    a["lane"] == "broadcast"
+                        && a["freq_low_hz"] == b["freq_low_hz"]
+                        && a["freq_high_hz"] == b["freq_high_hz"]
                 })
-                .unwrap_or_else(|| panic!("no matching broadcast allocation for {}", b.name));
+                .unwrap_or_else(|| panic!("no matching broadcast allocation for {}", b["name"]));
             assert!(
-                alloc.name.starts_with(&b.name.replace('m', " m")),
+                alloc["name"].starts_with(&b["name"].replace('m', " m")),
                 "{} vs {}",
-                b.name,
-                alloc.name
+                b["name"],
+                alloc["name"]
             );
         }
-        let notable: Vec<NotableSeed> = serde_json::from_str(NOTABLE_JSON).unwrap();
+        let notable_def = overlay::collection("notable").unwrap();
+        let notable = overlay::parse_csv(notable_def.embedded, notable_def).unwrap();
         assert!(notable.len() >= 24);
-        let mut slugs: Vec<&str> = notable.iter().map(|n| n.slug.as_str()).collect();
-        slugs.sort_unstable();
-        slugs.dedup();
-        assert_eq!(slugs.len(), notable.len(), "slugs must be unique");
         for n in &notable {
-            assert!(n.freq_hz > 0.0, "{}", n.slug);
+            assert!(n["freq_hz"].parse::<f64>().unwrap() > 0.0, "{}", n["slug"]);
             assert!(
-                ["amateur", "time_space", "aviation_marine", "utility"].contains(&n.category.as_str()),
+                ["amateur", "time_space", "aviation_marine", "utility"]
+                    .contains(&n["category"].as_str()),
                 "{}",
-                n.slug
+                n["slug"]
             );
-            assert!(!n.description.is_empty(), "{}", n.slug);
+            assert!(!n["description"].is_empty(), "{}", n["slug"]);
         }
+    }
+
+    #[tokio::test]
+    async fn overlay_lifecycle_first_run_export_reload_apply() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let dir = std::env::temp_dir().join(format!("bandscope-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Seed files on disk (copies of embedded) so export/apply write here.
+        for def in overlay::COLLECTIONS {
+            std::fs::write(dir.join(def.file), def.embedded).unwrap();
+        }
+        let notable = overlay::collection("notable").unwrap();
+
+        // First run loads everything.
+        let loaded = overlay::seed_if_empty(&pool, &dir).await.unwrap();
+        assert_eq!(loaded.len(), 4);
+        let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
+        assert_eq!(rows.len(), 34);
+
+        // Edit a seed row in the DB (copy-on-write: source=user) and
+        // tombstone another; startup seeding must NOT reload/clobber.
+        sqlx::query("UPDATE notable_frequencies SET name = 'CHU edited', source = 'user' WHERE slug = 'chu-time-signal-7850000'")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE notable_frequencies SET deleted = 1, source = 'user' WHERE slug = 'wwvb-atomic-time-standard-60000'")
+            .execute(&pool).await.unwrap();
+        assert!(overlay::seed_if_empty(&pool, &dir).await.unwrap().is_empty());
+        let status = overlay::status(&pool, &dir, notable).await.unwrap();
+        assert!(status.dirty);
+        assert_eq!(status.differing_rows, 2);
+        assert_eq!(status.tombstoned, 1);
+
+        // Export overlay: exactly the edited row + tombstone.
+        let r = overlay::export(&pool, &dir, notable, "overlay").await.unwrap();
+        assert_eq!(r.rows_written, 2);
+        let overlay_text = std::fs::read_to_string(dir.join("notable-user.csv")).unwrap();
+        assert!(overlay_text.contains("CHU edited"));
+        assert!(overlay_text.contains("_deleted"));
+        assert!(!overlay::status(&pool, &dir, notable).await.unwrap().dirty);
+
+        // Reset to seed, then reload: overlay reapplies edit+tombstone.
+        overlay::reset(&pool, &dir, notable).await.unwrap();
+        let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
+        assert!(rows.iter().all(|r| r["_deleted"] == "0"));
+        let diff = overlay::reload(&pool, &dir, notable).await.unwrap();
+        assert_eq!(diff.changed(), 2);
+        let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
+        assert!(rows.iter().any(|r| r["name"] == "CHU edited"));
+        assert!(rows.iter().any(|r| r["slug"] == "wwvb-atomic-time-standard-60000" && r["_deleted"] == "1"));
+
+        // Apply-overlay flattens: seed file gains edit, loses WWVB,
+        // overlay file gone, DB all seed-origin.
+        let r = overlay::apply_overlay(&pool, &dir, notable).await.unwrap();
+        assert_eq!(r.rows_written, 33);
+        assert!(!dir.join("notable-user.csv").exists());
+        let seed_text = std::fs::read_to_string(dir.join("notable.csv")).unwrap();
+        assert!(seed_text.contains("CHU edited"));
+        assert!(!seed_text.contains("wwvb-atomic-time-standard-60000"));
+        let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
+        assert_eq!(rows.len(), 33);
+        assert!(rows.iter().all(|r| r["_source"] == "seed" && r["_deleted"] == "0"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

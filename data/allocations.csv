@@ -1,0 +1,78 @@
+name,lane,freq_low_hz,freq_high_hz,modes,description,region
+Schumann resonance (fundamental),time_space,7.5,8.2,natural,"Earth-ionosphere cavity resonance, fundamental near 7.83 Hz. A natural signal, not an allocation; width shown is approximate.",Global
+SLF naval / mains hum region,utility,30.0,300.0,MSK (historical),"Super-low frequencies once used for submarine communication (e.g. ~76/82 Hz systems, now largely retired). 50/60 Hz mains hum dominates here.",Global
+ULF whistlers,time_space,300.0,3000.0,natural,"Lightning energy guided along Earth's magnetic field lines, heard as descending whistles. Natural emissions, not an allocation.",Global
+VLF sferics,time_space,3000.0,30000.0,natural,Broadband crackle from lightning discharges; the classic VLF listening band with a simple whip and sound card.,Global
+VLF naval transmissions,utility,14000.0,30000.0,MSK,"Shore-to-submarine broadcasts. Strong carriers, encrypted content; edges approximate.",Global
+DCF77 / MSF time signals,time_space,59990.0,77510.0,time code,"European 60 kHz (MSF, UK) and 77.5 kHz (DCF77, Germany) time stations; span shown covers both carriers.",Europe
+WWVB time signal,time_space,59990.0,60010.0,AM/PSK time code,"US NIST 60 kHz time station from Fort Collins, Colorado; sets radio-controlled clocks across North America.",North America
+2200 m amateur band,amateur,135700.0,137800.0,"CW, WSPR, QRSS","Lowest amateur allocation; very narrow, weak-signal modes and large antennas.",ITU Region 2 incl. Canada
+Longwave broadcast,broadcast,153000.0,279000.0,AM,European longwave broadcasting. No longwave broadcasters in North America; occasional transatlantic reception in winter.,ITU Region 1
+NDB beacons,aviation_marine,190000.0,535000.0,CW ID + carrier,Non-directional beacons for aviation/marine navigation; each idents in Morse. Range approximate; many are being decommissioned.,Global (approx.)
+DGPS / marine beacons,aviation_marine,285000.0,325000.0,MSK,"Differential GPS correction beacons, largely phased out in Canada/US.",North America
+630 m amateur band,amateur,472000.0,479000.0,"CW, WSPR, FT8","Medium-wave amateur band, night-time propagation, weak-signal modes.",ITU Region 2 incl. Canada
+NAVTEX,aviation_marine,489500.0,518500.0,SITOR-B,518 kHz international (English) and 490 kHz national maritime safety broadcasts; span covers both.,Global
+500 kHz distress (historical),aviation_marine,499500.0,500500.0,CW (historical),"Former international maritime distress and calling frequency, silent since 1999 but kept clear as heritage.",Global
+AM broadcast band,broadcast,530000.0,1700000.0,AM,"Medium-wave broadcasting, 10 kHz channels in the Americas. Night-time skywave brings in distant stations.",ITU Region 2 (10 kHz channels)
+Marine MF/HF SSB,aviation_marine,1605000.0,4000000.0,SSB,Ship/shore radiotelephone around 2 MHz and up; coast stations and fishing fleets. Range approximate.,Global (approx.)
+160 m amateur band,amateur,1800000.0,2000000.0,"CW, SSB, FT8","Top band: night-time DX, winter favourite, big antennas and local noise are the challenges.",ITU Region 2 incl. Canada
+2182 kHz distress & calling,aviation_marine,2181500.0,2182500.0,SSB,International MF radiotelephone distress and calling frequency.,Global
+120 m tropical broadcast,broadcast,2300000.0,2495000.0,AM,"Tropical-band broadcasting, mostly equatorial stations audible on winter nights.",Global
+WWV / WWVH time signals,time_space,2499000.0,2501000.0,AM voice + ticks,"NIST (WWV, Colorado) and WWVH (Hawaii) on 2.5, 5, 10, 15, 20 MHz (WWV also 25 MHz). This marker is 2.5 MHz; see also 5/10/15/20 MHz markers.",North America / Pacific
+90 m tropical broadcast,broadcast,3200000.0,3400000.0,AM,Tropical-band broadcasting.,Global
+CHU time signal 3.330 MHz,time_space,3329500.0,3330500.0,AM/FSK voice,"Canada's NRC time station CHU, Ottawa. Also 7.850 and 14.670 MHz; bilingual voice announcements.",Canada
+80 m amateur band,amateur,3500000.0,4000000.0,"CW, SSB, FT8","Region 2 gets the full 3.5-4.0 MHz. Regional nets by day, DX by night; FT8 on 3.573 MHz.",ITU Region 2 incl. Canada
+75 m broadcast,broadcast,3900000.0,4000000.0,AM,Shortwave broadcast segment overlapping the top of 80 m in Region 2.,ITU Region 1/3 mostly
+Aviation HF (MWARA),aviation_marine,4650000.0,4750000.0,SSB,"Major World Air Route Area frequencies for oceanic ATC; several sub-bands across HF, this is one. Edges approximate.",Global (approx.)
+60 m broadcast,broadcast,4750000.0,5060000.0,AM,"Tropical shortwave broadcast band, night and twilight paths.",Global
+WWV 5 MHz,time_space,4999000.0,5001000.0,AM voice + ticks,WWV/WWVH 5 MHz; night-time workhorse.,North America / Pacific
+60 m amateur channels,amateur,5330000.0,5405000.0,"SSB, CW, digital","Channelized amateur allocation (Canada: 5.332, 5.348, 5.3585, 5.373, 5.405 MHz). Emergency-interoperability heritage.",Canada / US channels
+49 m broadcast,broadcast,5900000.0,6200000.0,AM,Classic evening shortwave broadcast band; strong signals after dark.,Global
+Marine HF 6 MHz,aviation_marine,6200000.0,6525000.0,SSB,Ship/shore radiotelephone; 6215 kHz is a distress/calling frequency. Edges approximate.,Global (approx.)
+ISM 6.78 MHz,utility,6765000.0,6795000.0,various,Industrial/scientific/medical allocation; also used by some RFID/NFC-like systems.,Global
+40 m amateur band,amateur,7000000.0,7300000.0,"CW, SSB, FT8",Workhorse HF band. Region 2 extends to 7.3 MHz; FT8 on 7.074 MHz. Broadcasters share 7.1-7.6 MHz elsewhere.,ITU Region 2 incl. Canada
+41 m broadcast,broadcast,7200000.0,7450000.0,AM,Shortwave broadcast band; in Region 2 it sits just above the 40 m amateur band.,Global
+CHU time signal 7.850 MHz,time_space,7849500.0,7850500.0,AM/FSK voice,"CHU Ottawa, usually the strongest CHU frequency in eastern/central Canada.",Canada
+Marine HF 8 MHz,aviation_marine,8100000.0,8815000.0,SSB,Ship/shore radiotelephone; 8291 kHz distress/calling. Edges approximate.,Global (approx.)
+Aviation HF 8 MHz,aviation_marine,8815000.0,9040000.0,SSB,"Oceanic ATC (MWARA) sub-band, e.g. North Atlantic tracks. Edges approximate.",Global (approx.)
+31 m broadcast,broadcast,9400000.0,9900000.0,AM,Prime evening shortwave broadcast band.,Global
+WWV / WWVH 10 MHz,time_space,9999000.0,10001000.0,AM voice + ticks,The most reliably heard WWV/WWVH frequency; a propagation beacon in its own right.,North America / Pacific
+30 m amateur band,amateur,10100000.0,10150000.0,"CW, FT8, digital","Narrow WARC band, no SSB by band plan; FT8 on 10.136 MHz. Shared with fixed services.",Global
+25 m broadcast,broadcast,11600000.0,12100000.0,AM,"Shortwave broadcast, good daytime/evening paths.",Global
+Marine HF 12 MHz,aviation_marine,12230000.0,13200000.0,SSB,Ship/shore radiotelephone; 12290 kHz distress/calling. Edges approximate.,Global (approx.)
+ISM 13.56 MHz,utility,13553000.0,13567000.0,RFID/NFC,"HF RFID and NFC; also a propagation marker — if 13.56 is loud, 20 m is open.",Global
+22 m broadcast,broadcast,13570000.0,13870000.0,AM,Shortwave broadcast.,Global
+20 m amateur band,amateur,14000000.0,14350000.0,"CW, SSB, FT8",The DX band: worldwide contacts most of the day; FT8 on 14.074 MHz.,Global
+CHU time signal 14.670 MHz,time_space,14669500.0,14670500.0,AM/FSK voice,CHU Ottawa daytime frequency.,Canada
+WWV 15 MHz,time_space,14999000.0,15001000.0,AM voice + ticks,WWV/WWVH 15 MHz; daytime propagation check.,North America / Pacific
+19 m broadcast,broadcast,15100000.0,15800000.0,AM,Daytime shortwave broadcast band.,Global
+Marine HF 16 MHz,aviation_marine,16360000.0,17410000.0,SSB,Ship/shore radiotelephone; 16420 kHz distress/calling. Edges approximate.,Global (approx.)
+16 m broadcast,broadcast,17480000.0,17900000.0,AM,Daytime shortwave broadcast.,Global
+17 m amateur band,amateur,18068000.0,18168000.0,"CW, SSB, FT8","WARC band, contest-free; FT8 on 18.100 MHz.",Global
+WWV 20 MHz,time_space,19999000.0,20001000.0,AM voice + ticks,WWV 20 MHz (WWVH does not transmit here).,North America
+15 m amateur band,amateur,21000000.0,21450000.0,"CW, SSB, FT8",Excellent DX when the solar cycle cooperates; FT8 on 21.074 MHz.,Global
+13 m broadcast,broadcast,21450000.0,21850000.0,AM,Shortwave broadcast above 15 m amateur.,Global
+12 m amateur band,amateur,24890000.0,24990000.0,"CW, SSB, FT8",WARC band; FT8 on 24.915 MHz.,Global
+11 m broadcast,broadcast,25670000.0,26100000.0,AM,Rarely used broadcast band near the top of HF.,Global
+ISM 27.12 MHz,utility,26957000.0,27283000.0,various,Industrial/scientific/medical; overlaps CB.,Global
+CB radio,utility,26965000.0,27405000.0,"AM, SSB, FM","40 channels, 26.965-27.405 MHz; channel 19 is the trucker channel, 27.185 MHz.",North America
+10 m amateur band,amateur,28000000.0,29700000.0,"CW, SSB, FT8, FM","Huge band: beacons 28.2-28.3, SSB DX, FM repeaters near 29.6 MHz. Sporadic-E in summer.",Global
+6 m amateur band,amateur,50000000.0,54000000.0,"CW, SSB, FT8, FM",The magic band: sporadic-E openings appear from nowhere; FT8 on 50.313 MHz.,ITU Region 2 incl. Canada
+VHF TV (low),broadcast,54000000.0,88000000.0,ATSC,North American TV channels 2-6.,North America
+FM broadcast,broadcast,88000000.0,108000000.0,FM,"FM radio, 200 kHz channels in North America.",North America
+Airband,aviation_marine,118000000.0,137000000.0,AM,"Aviation voice, AM, 25/8.33 kHz channels. 121.5 MHz is the emergency frequency.",Global
+Weather satellites 137 MHz,time_space,137000000.0,138000000.0,APT/LRPT,NOAA/Meteor polar-orbiting weather satellites downlink here; receivable with a V-dipole.,Global
+2 m amateur band,amateur,144000000.0,148000000.0,"FM, SSB, FT8","Region 2: 144-148 MHz. FM repeaters, APRS on 144.390 MHz, weak-signal SSB near 144.2 MHz.",ITU Region 2 incl. Canada
+APRS 144.390 MHz,amateur,144385000.0,144395000.0,AFSK packet,North American APRS frequency: position beacons and digipeaters.,North America
+Marine VHF,aviation_marine,156025000.0,162025000.0,FM,Marine radiotelephone; channel 16 (156.800 MHz) is distress/calling. AIS on 161.975/162.025 MHz.,Global
+NOAA weather radio,time_space,162400000.0,162550000.0,FM,"Weatheradio Canada / NOAA Weather Radio: continuous weather broadcasts, 7 channels.",Canada / US
+DAB / VHF TV (high),broadcast,174000000.0,216000000.0,ATSC/DAB,North American TV channels 7-13; DAB digital radio in much of the world.,Regional
+1.25 m amateur band,amateur,222000000.0,225000000.0,"FM, SSB",222-225 MHz amateur allocation in Canada/US.,Canada / US
+70 cm amateur band,amateur,430000000.0,450000000.0,"FM, SSB, digital","Region 2: 430-450 MHz. Repeaters, satellites, weak signal near 432.1 MHz.",ITU Region 2 incl. Canada
+ISM 433 MHz,utility,433050000.0,434790000.0,various,"Short-range devices; an ISM band in Region 1, shared with amateur in North America.",ITU Region 1 ISM
+GMRS / FRS,utility,462550000.0,467725000.0,FM,"Channelized personal radio around 462/467 MHz; GMRS repeaters, FRS handhelds.",Canada / US
+UHF TV,broadcast,470000000.0,608000000.0,ATSC,North American UHF television.,North America
+33 cm amateur / ISM 915,amateur,902000000.0,928000000.0,various,"Amateur 33 cm shared with 915 MHz ISM (LoRa, RFID, cordless devices) in North America.",ITU Region 2
+ADS-B 1090 MHz,aviation_marine,1089500000.0,1090500000.0,Mode S,Aircraft transponder extended squitter; decode live traffic with any SDR.,Global
+23 cm amateur band,amateur,1240000000.0,1300000000.0,"SSB, FM, ATV","Microwave amateur band, shared with radionavigation.",Global
+GPS L1 1575.42 MHz,time_space,1573410000.0,1575430000.0,CDMA,"GPS L1 C/A signal; also Galileo E1 / BeiDou B1C nearby. Weak-signal, spread spectrum.",Global
