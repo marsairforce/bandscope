@@ -1,0 +1,62 @@
+[
+ {
+  "name": "RTL-SDR Blog V4",
+  "notes": "R828D tuner with built-in HF upconverter; the usual first SDR. HF sensitivity is modest without a good antenna.",
+  "ranges": [
+   {
+    "label": "Built-in HF upconverter + R828D",
+    "freq_low_hz": 500000,
+    "freq_high_hz": 1766000000
+   }
+  ]
+ },
+ {
+  "name": "Airspy HF+ Discovery",
+  "notes": "Excellent HF/VHF receiver, very low noise figure; a favourite for shortwave listening.",
+  "ranges": [
+   {
+    "label": "HF",
+    "freq_low_hz": 500,
+    "freq_high_hz": 31000000
+   },
+   {
+    "label": "VHF",
+    "freq_low_hz": 60000000,
+    "freq_high_hz": 260000000
+   }
+  ]
+ },
+ {
+  "name": "SDRplay RSPdx",
+  "notes": "Wideband receiver with preselection filters; good all-rounder from LF to microwave.",
+  "ranges": [
+   {
+    "label": "Full range",
+    "freq_low_hz": 1000,
+    "freq_high_hz": 2000000000
+   }
+  ]
+ },
+ {
+  "name": "Generic HF receiver",
+  "notes": "A typical communications receiver / ham transceiver receive range.",
+  "ranges": [
+   {
+    "label": "HF",
+    "freq_low_hz": 100000,
+    "freq_high_hz": 30000000
+   }
+  ]
+ },
+ {
+  "name": "HackRF One",
+  "notes": "Very wide coverage, 8-bit ADC; better for VHF/UHF exploring than weak-signal HF.",
+  "ranges": [
+   {
+    "label": "Full range",
+    "freq_low_hz": 1000000,
+    "freq_high_hz": 6000000000
+   }
+  ]
+ }
+]

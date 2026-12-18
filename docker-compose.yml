@@ -1,0 +1,21 @@
+# docker compose up --build        -> http://localhost:8080
+# The API seeds allocations and receiver presets from data/ (embedded in
+# the binary) on every start; your logbook lives in the db volume.
+services:
+  api:
+    build: { context: ., target: api }
+    environment:
+      DATABASE_URL: sqlite:///app/db/bandscope.db?mode=rwc
+    volumes:
+      - db:/app/db
+    restart: unless-stopped
+
+  web:
+    build: { context: ., target: web }
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  db:

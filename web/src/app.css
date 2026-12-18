@@ -1,0 +1,170 @@
+:root {
+	--bg: #0b0f16;
+	--panel: #111826;
+	--panel-2: #0e1420;
+	--border: #1e293b;
+	--text: #e2e8f0;
+	--muted: #94a3b8;
+	--accent: #22d3ee;
+	--accent-dark: #164e63;
+	--danger: #f87171;
+	--mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font-family:
+		system-ui,
+		-apple-system,
+		'Segoe UI',
+		Roboto,
+		sans-serif;
+}
+
+a {
+	color: var(--accent);
+	text-decoration: none;
+}
+
+a:hover {
+	text-decoration: underline;
+}
+
+h1,
+h2,
+h3 {
+	line-height: 1.25;
+}
+
+.panel {
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	padding: 1rem 1.25rem;
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.mono {
+	font-family: var(--mono);
+}
+
+button,
+.btn {
+	background: var(--panel-2);
+	color: var(--text);
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	padding: 0.45rem 0.9rem;
+	font: inherit;
+	font-size: 0.9rem;
+	cursor: pointer;
+	display: inline-block;
+}
+
+button:hover,
+.btn:hover {
+	border-color: var(--accent);
+	text-decoration: none;
+}
+
+button.primary,
+.btn.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #082f3a;
+	font-weight: 600;
+}
+
+button.primary:hover {
+	background: #67e8f9;
+}
+
+button.danger:hover {
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+button.active {
+	background: var(--accent-dark);
+	border-color: var(--accent);
+	color: #a5f3fc;
+}
+
+input,
+select,
+textarea {
+	background: var(--panel-2);
+	color: var(--text);
+	border: 1px solid var(--border);
+	border-radius: 7px;
+	padding: 0.45rem 0.6rem;
+	font: inherit;
+	font-size: 0.95rem;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+	outline: 1px solid var(--accent);
+	border-color: var(--accent);
+}
+
+label {
+	display: block;
+	font-size: 0.82rem;
+	color: var(--muted);
+	margin-bottom: 0.25rem;
+}
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.92rem;
+}
+
+th,
+td {
+	text-align: left;
+	padding: 0.5rem 0.6rem;
+	border-bottom: 1px solid var(--border);
+	vertical-align: top;
+}
+
+th {
+	color: var(--muted);
+	font-weight: 600;
+	font-size: 0.8rem;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.error {
+	color: var(--danger);
+}
+
+.chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.4rem;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding: 0.2rem 0.7rem;
+	font-size: 0.82rem;
+	color: var(--muted);
+}
+
+.dot {
+	width: 9px;
+	height: 9px;
+	border-radius: 2px;
+	display: inline-block;
+}

@@ -1,0 +1,7 @@
+.git
+/target
+.env
+*.db
+web/node_modules
+web/.svelte-kit
+web/build

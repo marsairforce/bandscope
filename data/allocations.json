@@ -1,0 +1,686 @@
+[
+ {
+  "name": "Schumann resonance (fundamental)",
+  "lane": "time_space",
+  "freq_low_hz": 7.5,
+  "freq_high_hz": 8.2,
+  "modes": "natural",
+  "description": "Earth-ionosphere cavity resonance, fundamental near 7.83 Hz. A natural signal, not an allocation; width shown is approximate.",
+  "region": "Global"
+ },
+ {
+  "name": "SLF naval / mains hum region",
+  "lane": "utility",
+  "freq_low_hz": 30.0,
+  "freq_high_hz": 300.0,
+  "modes": "MSK (historical)",
+  "description": "Super-low frequencies once used for submarine communication (e.g. ~76/82 Hz systems, now largely retired). 50/60 Hz mains hum dominates here.",
+  "region": "Global"
+ },
+ {
+  "name": "ULF whistlers",
+  "lane": "time_space",
+  "freq_low_hz": 300.0,
+  "freq_high_hz": 3000.0,
+  "modes": "natural",
+  "description": "Lightning energy guided along Earth's magnetic field lines, heard as descending whistles. Natural emissions, not an allocation.",
+  "region": "Global"
+ },
+ {
+  "name": "VLF sferics",
+  "lane": "time_space",
+  "freq_low_hz": 3000.0,
+  "freq_high_hz": 30000.0,
+  "modes": "natural",
+  "description": "Broadband crackle from lightning discharges; the classic VLF listening band with a simple whip and sound card.",
+  "region": "Global"
+ },
+ {
+  "name": "VLF naval transmissions",
+  "lane": "utility",
+  "freq_low_hz": 14000.0,
+  "freq_high_hz": 30000.0,
+  "modes": "MSK",
+  "description": "Shore-to-submarine broadcasts. Strong carriers, encrypted content; edges approximate.",
+  "region": "Global"
+ },
+ {
+  "name": "WWVB time signal",
+  "lane": "time_space",
+  "freq_low_hz": 59990.0,
+  "freq_high_hz": 60010.0,
+  "modes": "AM/PSK time code",
+  "description": "US NIST 60 kHz time station from Fort Collins, Colorado; sets radio-controlled clocks across North America.",
+  "region": "North America"
+ },
+ {
+  "name": "DCF77 / MSF time signals",
+  "lane": "time_space",
+  "freq_low_hz": 59990.0,
+  "freq_high_hz": 77510.0,
+  "modes": "time code",
+  "description": "European 60 kHz (MSF, UK) and 77.5 kHz (DCF77, Germany) time stations; span shown covers both carriers.",
+  "region": "Europe"
+ },
+ {
+  "name": "2200 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 135700.0,
+  "freq_high_hz": 137800.0,
+  "modes": "CW, WSPR, QRSS",
+  "description": "Lowest amateur allocation; very narrow, weak-signal modes and large antennas.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "Longwave broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 153000.0,
+  "freq_high_hz": 279000.0,
+  "modes": "AM",
+  "description": "European longwave broadcasting. No longwave broadcasters in North America; occasional transatlantic reception in winter.",
+  "region": "ITU Region 1"
+ },
+ {
+  "name": "NDB beacons",
+  "lane": "aviation_marine",
+  "freq_low_hz": 190000.0,
+  "freq_high_hz": 535000.0,
+  "modes": "CW ID + carrier",
+  "description": "Non-directional beacons for aviation/marine navigation; each idents in Morse. Range approximate; many are being decommissioned.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "DGPS / marine beacons",
+  "lane": "aviation_marine",
+  "freq_low_hz": 285000.0,
+  "freq_high_hz": 325000.0,
+  "modes": "MSK",
+  "description": "Differential GPS correction beacons, largely phased out in Canada/US.",
+  "region": "North America"
+ },
+ {
+  "name": "630 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 472000.0,
+  "freq_high_hz": 479000.0,
+  "modes": "CW, WSPR, FT8",
+  "description": "Medium-wave amateur band, night-time propagation, weak-signal modes.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "NAVTEX",
+  "lane": "aviation_marine",
+  "freq_low_hz": 489500.0,
+  "freq_high_hz": 518500.0,
+  "modes": "SITOR-B",
+  "description": "518 kHz international (English) and 490 kHz national maritime safety broadcasts; span covers both.",
+  "region": "Global"
+ },
+ {
+  "name": "500 kHz distress (historical)",
+  "lane": "aviation_marine",
+  "freq_low_hz": 499500.0,
+  "freq_high_hz": 500500.0,
+  "modes": "CW (historical)",
+  "description": "Former international maritime distress and calling frequency, silent since 1999 but kept clear as heritage.",
+  "region": "Global"
+ },
+ {
+  "name": "AM broadcast band",
+  "lane": "broadcast",
+  "freq_low_hz": 530000.0,
+  "freq_high_hz": 1700000.0,
+  "modes": "AM",
+  "description": "Medium-wave broadcasting, 10 kHz channels in the Americas. Night-time skywave brings in distant stations.",
+  "region": "ITU Region 2 (10 kHz channels)"
+ },
+ {
+  "name": "Marine MF/HF SSB",
+  "lane": "aviation_marine",
+  "freq_low_hz": 1605000.0,
+  "freq_high_hz": 4000000.0,
+  "modes": "SSB",
+  "description": "Ship/shore radiotelephone around 2 MHz and up; coast stations and fishing fleets. Range approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "160 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 1800000.0,
+  "freq_high_hz": 2000000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "Top band: night-time DX, winter favourite, big antennas and local noise are the challenges.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "2182 kHz distress & calling",
+  "lane": "aviation_marine",
+  "freq_low_hz": 2181500.0,
+  "freq_high_hz": 2182500.0,
+  "modes": "SSB",
+  "description": "International MF radiotelephone distress and calling frequency.",
+  "region": "Global"
+ },
+ {
+  "name": "120 m tropical broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 2300000.0,
+  "freq_high_hz": 2495000.0,
+  "modes": "AM",
+  "description": "Tropical-band broadcasting, mostly equatorial stations audible on winter nights.",
+  "region": "Global"
+ },
+ {
+  "name": "WWV / WWVH time signals",
+  "lane": "time_space",
+  "freq_low_hz": 2499000.0,
+  "freq_high_hz": 2501000.0,
+  "modes": "AM voice + ticks",
+  "description": "NIST (WWV, Colorado) and WWVH (Hawaii) on 2.5, 5, 10, 15, 20 MHz (WWV also 25 MHz). This marker is 2.5 MHz; see also 5/10/15/20 MHz markers.",
+  "region": "North America / Pacific"
+ },
+ {
+  "name": "90 m tropical broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 3200000.0,
+  "freq_high_hz": 3400000.0,
+  "modes": "AM",
+  "description": "Tropical-band broadcasting.",
+  "region": "Global"
+ },
+ {
+  "name": "CHU time signal 3.330 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 3329500.0,
+  "freq_high_hz": 3330500.0,
+  "modes": "AM/FSK voice",
+  "description": "Canada's NRC time station CHU, Ottawa. Also 7.850 and 14.670 MHz; bilingual voice announcements.",
+  "region": "Canada"
+ },
+ {
+  "name": "80 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 3500000.0,
+  "freq_high_hz": 4000000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "Region 2 gets the full 3.5-4.0 MHz. Regional nets by day, DX by night; FT8 on 3.573 MHz.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "75 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 3900000.0,
+  "freq_high_hz": 4000000.0,
+  "modes": "AM",
+  "description": "Shortwave broadcast segment overlapping the top of 80 m in Region 2.",
+  "region": "ITU Region 1/3 mostly"
+ },
+ {
+  "name": "Aviation HF (MWARA)",
+  "lane": "aviation_marine",
+  "freq_low_hz": 4650000.0,
+  "freq_high_hz": 4750000.0,
+  "modes": "SSB",
+  "description": "Major World Air Route Area frequencies for oceanic ATC; several sub-bands across HF, this is one. Edges approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "WWV 5 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 4999000.0,
+  "freq_high_hz": 5001000.0,
+  "modes": "AM voice + ticks",
+  "description": "WWV/WWVH 5 MHz; night-time workhorse.",
+  "region": "North America / Pacific"
+ },
+ {
+  "name": "60 m amateur channels",
+  "lane": "amateur",
+  "freq_low_hz": 5330000.0,
+  "freq_high_hz": 5405000.0,
+  "modes": "SSB, CW, digital",
+  "description": "Channelized amateur allocation (Canada: 5.332, 5.348, 5.3585, 5.373, 5.405 MHz). Emergency-interoperability heritage.",
+  "region": "Canada / US channels"
+ },
+ {
+  "name": "49 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 5900000.0,
+  "freq_high_hz": 6200000.0,
+  "modes": "AM",
+  "description": "Classic evening shortwave broadcast band; strong signals after dark.",
+  "region": "Global"
+ },
+ {
+  "name": "Marine HF 6 MHz",
+  "lane": "aviation_marine",
+  "freq_low_hz": 6200000.0,
+  "freq_high_hz": 6525000.0,
+  "modes": "SSB",
+  "description": "Ship/shore radiotelephone; 6215 kHz is a distress/calling frequency. Edges approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "ISM 6.78 MHz",
+  "lane": "utility",
+  "freq_low_hz": 6765000.0,
+  "freq_high_hz": 6795000.0,
+  "modes": "various",
+  "description": "Industrial/scientific/medical allocation; also used by some RFID/NFC-like systems.",
+  "region": "Global"
+ },
+ {
+  "name": "40 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 7000000.0,
+  "freq_high_hz": 7300000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "Workhorse HF band. Region 2 extends to 7.3 MHz; FT8 on 7.074 MHz. Broadcasters share 7.1-7.6 MHz elsewhere.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "41 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 7100000.0,
+  "freq_high_hz": 7600000.0,
+  "modes": "AM",
+  "description": "Shortwave broadcast; overlaps 40 m amateur in Regions 1/3, sits above it in Region 2.",
+  "region": "Global"
+ },
+ {
+  "name": "CHU time signal 7.850 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 7849500.0,
+  "freq_high_hz": 7850500.0,
+  "modes": "AM/FSK voice",
+  "description": "CHU Ottawa, usually the strongest CHU frequency in eastern/central Canada.",
+  "region": "Canada"
+ },
+ {
+  "name": "Marine HF 8 MHz",
+  "lane": "aviation_marine",
+  "freq_low_hz": 8100000.0,
+  "freq_high_hz": 8815000.0,
+  "modes": "SSB",
+  "description": "Ship/shore radiotelephone; 8291 kHz distress/calling. Edges approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "Aviation HF 8 MHz",
+  "lane": "aviation_marine",
+  "freq_low_hz": 8815000.0,
+  "freq_high_hz": 9040000.0,
+  "modes": "SSB",
+  "description": "Oceanic ATC (MWARA) sub-band, e.g. North Atlantic tracks. Edges approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "31 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 9400000.0,
+  "freq_high_hz": 9900000.0,
+  "modes": "AM",
+  "description": "Prime evening shortwave broadcast band.",
+  "region": "Global"
+ },
+ {
+  "name": "WWV / WWVH 10 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 9999000.0,
+  "freq_high_hz": 10001000.0,
+  "modes": "AM voice + ticks",
+  "description": "The most reliably heard WWV/WWVH frequency; a propagation beacon in its own right.",
+  "region": "North America / Pacific"
+ },
+ {
+  "name": "30 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 10100000.0,
+  "freq_high_hz": 10150000.0,
+  "modes": "CW, FT8, digital",
+  "description": "Narrow WARC band, no SSB by band plan; FT8 on 10.136 MHz. Shared with fixed services.",
+  "region": "Global"
+ },
+ {
+  "name": "25 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 11600000.0,
+  "freq_high_hz": 12100000.0,
+  "modes": "AM",
+  "description": "Shortwave broadcast, good daytime/evening paths.",
+  "region": "Global"
+ },
+ {
+  "name": "Marine HF 12 MHz",
+  "lane": "aviation_marine",
+  "freq_low_hz": 12230000.0,
+  "freq_high_hz": 13200000.0,
+  "modes": "SSB",
+  "description": "Ship/shore radiotelephone; 12290 kHz distress/calling. Edges approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "ISM 13.56 MHz",
+  "lane": "utility",
+  "freq_low_hz": 13553000.0,
+  "freq_high_hz": 13567000.0,
+  "modes": "RFID/NFC",
+  "description": "HF RFID and NFC; also a propagation marker \u2014 if 13.56 is loud, 20 m is open.",
+  "region": "Global"
+ },
+ {
+  "name": "22 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 13570000.0,
+  "freq_high_hz": 13870000.0,
+  "modes": "AM",
+  "description": "Shortwave broadcast.",
+  "region": "Global"
+ },
+ {
+  "name": "20 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 14000000.0,
+  "freq_high_hz": 14350000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "The DX band: worldwide contacts most of the day; FT8 on 14.074 MHz.",
+  "region": "Global"
+ },
+ {
+  "name": "CHU time signal 14.670 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 14669500.0,
+  "freq_high_hz": 14670500.0,
+  "modes": "AM/FSK voice",
+  "description": "CHU Ottawa daytime frequency.",
+  "region": "Canada"
+ },
+ {
+  "name": "WWV 15 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 14999000.0,
+  "freq_high_hz": 15001000.0,
+  "modes": "AM voice + ticks",
+  "description": "WWV/WWVH 15 MHz; daytime propagation check.",
+  "region": "North America / Pacific"
+ },
+ {
+  "name": "19 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 15100000.0,
+  "freq_high_hz": 15800000.0,
+  "modes": "AM",
+  "description": "Daytime shortwave broadcast band.",
+  "region": "Global"
+ },
+ {
+  "name": "Marine HF 16 MHz",
+  "lane": "aviation_marine",
+  "freq_low_hz": 16360000.0,
+  "freq_high_hz": 17410000.0,
+  "modes": "SSB",
+  "description": "Ship/shore radiotelephone; 16420 kHz distress/calling. Edges approximate.",
+  "region": "Global (approx.)"
+ },
+ {
+  "name": "16 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 17480000.0,
+  "freq_high_hz": 17900000.0,
+  "modes": "AM",
+  "description": "Daytime shortwave broadcast.",
+  "region": "Global"
+ },
+ {
+  "name": "17 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 18068000.0,
+  "freq_high_hz": 18168000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "WARC band, contest-free; FT8 on 18.100 MHz.",
+  "region": "Global"
+ },
+ {
+  "name": "WWV 20 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 19999000.0,
+  "freq_high_hz": 20001000.0,
+  "modes": "AM voice + ticks",
+  "description": "WWV 20 MHz (WWVH does not transmit here).",
+  "region": "North America"
+ },
+ {
+  "name": "15 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 21000000.0,
+  "freq_high_hz": 21450000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "Excellent DX when the solar cycle cooperates; FT8 on 21.074 MHz.",
+  "region": "Global"
+ },
+ {
+  "name": "13 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 21450000.0,
+  "freq_high_hz": 21850000.0,
+  "modes": "AM",
+  "description": "Shortwave broadcast above 15 m amateur.",
+  "region": "Global"
+ },
+ {
+  "name": "12 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 24890000.0,
+  "freq_high_hz": 24990000.0,
+  "modes": "CW, SSB, FT8",
+  "description": "WARC band; FT8 on 24.915 MHz.",
+  "region": "Global"
+ },
+ {
+  "name": "11 m broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 25670000.0,
+  "freq_high_hz": 26100000.0,
+  "modes": "AM",
+  "description": "Rarely used broadcast band near the top of HF.",
+  "region": "Global"
+ },
+ {
+  "name": "ISM 27.12 MHz",
+  "lane": "utility",
+  "freq_low_hz": 26957000.0,
+  "freq_high_hz": 27283000.0,
+  "modes": "various",
+  "description": "Industrial/scientific/medical; overlaps CB.",
+  "region": "Global"
+ },
+ {
+  "name": "CB radio",
+  "lane": "utility",
+  "freq_low_hz": 26965000.0,
+  "freq_high_hz": 27405000.0,
+  "modes": "AM, SSB, FM",
+  "description": "40 channels, 26.965-27.405 MHz; channel 19 is the trucker channel, 27.185 MHz.",
+  "region": "North America"
+ },
+ {
+  "name": "10 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 28000000.0,
+  "freq_high_hz": 29700000.0,
+  "modes": "CW, SSB, FT8, FM",
+  "description": "Huge band: beacons 28.2-28.3, SSB DX, FM repeaters near 29.6 MHz. Sporadic-E in summer.",
+  "region": "Global"
+ },
+ {
+  "name": "6 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 50000000.0,
+  "freq_high_hz": 54000000.0,
+  "modes": "CW, SSB, FT8, FM",
+  "description": "The magic band: sporadic-E openings appear from nowhere; FT8 on 50.313 MHz.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "VHF TV (low)",
+  "lane": "broadcast",
+  "freq_low_hz": 54000000.0,
+  "freq_high_hz": 88000000.0,
+  "modes": "ATSC",
+  "description": "North American TV channels 2-6.",
+  "region": "North America"
+ },
+ {
+  "name": "FM broadcast",
+  "lane": "broadcast",
+  "freq_low_hz": 88000000.0,
+  "freq_high_hz": 108000000.0,
+  "modes": "FM",
+  "description": "FM radio, 200 kHz channels in North America.",
+  "region": "North America"
+ },
+ {
+  "name": "Airband",
+  "lane": "aviation_marine",
+  "freq_low_hz": 118000000.0,
+  "freq_high_hz": 137000000.0,
+  "modes": "AM",
+  "description": "Aviation voice, AM, 25/8.33 kHz channels. 121.5 MHz is the emergency frequency.",
+  "region": "Global"
+ },
+ {
+  "name": "Weather satellites 137 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 137000000.0,
+  "freq_high_hz": 138000000.0,
+  "modes": "APT/LRPT",
+  "description": "NOAA/Meteor polar-orbiting weather satellites downlink here; receivable with a V-dipole.",
+  "region": "Global"
+ },
+ {
+  "name": "2 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 144000000.0,
+  "freq_high_hz": 148000000.0,
+  "modes": "FM, SSB, FT8",
+  "description": "Region 2: 144-148 MHz. FM repeaters, APRS on 144.390 MHz, weak-signal SSB near 144.2 MHz.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "APRS 144.390 MHz",
+  "lane": "amateur",
+  "freq_low_hz": 144385000.0,
+  "freq_high_hz": 144395000.0,
+  "modes": "AFSK packet",
+  "description": "North American APRS frequency: position beacons and digipeaters.",
+  "region": "North America"
+ },
+ {
+  "name": "Marine VHF",
+  "lane": "aviation_marine",
+  "freq_low_hz": 156025000.0,
+  "freq_high_hz": 162025000.0,
+  "modes": "FM",
+  "description": "Marine radiotelephone; channel 16 (156.800 MHz) is distress/calling. AIS on 161.975/162.025 MHz.",
+  "region": "Global"
+ },
+ {
+  "name": "NOAA weather radio",
+  "lane": "time_space",
+  "freq_low_hz": 162400000.0,
+  "freq_high_hz": 162550000.0,
+  "modes": "FM",
+  "description": "Weatheradio Canada / NOAA Weather Radio: continuous weather broadcasts, 7 channels.",
+  "region": "Canada / US"
+ },
+ {
+  "name": "DAB / VHF TV (high)",
+  "lane": "broadcast",
+  "freq_low_hz": 174000000.0,
+  "freq_high_hz": 216000000.0,
+  "modes": "ATSC/DAB",
+  "description": "North American TV channels 7-13; DAB digital radio in much of the world.",
+  "region": "Regional"
+ },
+ {
+  "name": "1.25 m amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 222000000.0,
+  "freq_high_hz": 225000000.0,
+  "modes": "FM, SSB",
+  "description": "222-225 MHz amateur allocation in Canada/US.",
+  "region": "Canada / US"
+ },
+ {
+  "name": "70 cm amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 430000000.0,
+  "freq_high_hz": 450000000.0,
+  "modes": "FM, SSB, digital",
+  "description": "Region 2: 430-450 MHz. Repeaters, satellites, weak signal near 432.1 MHz.",
+  "region": "ITU Region 2 incl. Canada"
+ },
+ {
+  "name": "ISM 433 MHz",
+  "lane": "utility",
+  "freq_low_hz": 433050000.0,
+  "freq_high_hz": 434790000.0,
+  "modes": "various",
+  "description": "Short-range devices; an ISM band in Region 1, shared with amateur in North America.",
+  "region": "ITU Region 1 ISM"
+ },
+ {
+  "name": "GMRS / FRS",
+  "lane": "utility",
+  "freq_low_hz": 462550000.0,
+  "freq_high_hz": 467725000.0,
+  "modes": "FM",
+  "description": "Channelized personal radio around 462/467 MHz; GMRS repeaters, FRS handhelds.",
+  "region": "Canada / US"
+ },
+ {
+  "name": "UHF TV",
+  "lane": "broadcast",
+  "freq_low_hz": 470000000.0,
+  "freq_high_hz": 608000000.0,
+  "modes": "ATSC",
+  "description": "North American UHF television.",
+  "region": "North America"
+ },
+ {
+  "name": "33 cm amateur / ISM 915",
+  "lane": "amateur",
+  "freq_low_hz": 902000000.0,
+  "freq_high_hz": 928000000.0,
+  "modes": "various",
+  "description": "Amateur 33 cm shared with 915 MHz ISM (LoRa, RFID, cordless devices) in North America.",
+  "region": "ITU Region 2"
+ },
+ {
+  "name": "ADS-B 1090 MHz",
+  "lane": "aviation_marine",
+  "freq_low_hz": 1089500000.0,
+  "freq_high_hz": 1090500000.0,
+  "modes": "Mode S",
+  "description": "Aircraft transponder extended squitter; decode live traffic with any SDR.",
+  "region": "Global"
+ },
+ {
+  "name": "23 cm amateur band",
+  "lane": "amateur",
+  "freq_low_hz": 1240000000.0,
+  "freq_high_hz": 1300000000.0,
+  "modes": "SSB, FM, ATV",
+  "description": "Microwave amateur band, shared with radionavigation.",
+  "region": "Global"
+ },
+ {
+  "name": "GPS L1 1575.42 MHz",
+  "lane": "time_space",
+  "freq_low_hz": 1573410000.0,
+  "freq_high_hz": 1575430000.0,
+  "modes": "CDMA",
+  "description": "GPS L1 C/A signal; also Galileo E1 / BeiDou B1C nearby. Weak-signal, spread spectrum.",
+  "region": "Global"
+ }
+]
