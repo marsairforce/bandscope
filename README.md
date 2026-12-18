@@ -30,10 +30,13 @@ SQLite for now; PostgreSQL later (see below).
     cargo run
 
 On startup this migrates the database and upserts the curated allocations
-(`data/allocations.json`) and SDR receiver presets (`data/receivers.json`).
-Both files are embedded in the binary at compile time: edit the JSON,
-rebuild, restart, and the reference data updates. Your logbook rows are
-never touched by seeding.
+(`data/allocations.json`), SDR receiver presets (`data/receivers.json`),
+shortwave broadcast meter bands (`data/shortwave_bands.json`) and notable
+listening frequencies (`data/notable.json`). The files are embedded in the
+binary at compile time: edit the JSON, rebuild, restart, and the reference
+data updates. Your logbook rows are never touched by seeding, and notable
+rows marked `source='user'` or `locked` (for the future CRUD/settings UI)
+are never overwritten by seed refreshes.
 
 ### 3. Start the frontend
 
@@ -54,8 +57,13 @@ never touched by seeding.
   frequency (plus nearby ones) are described below the spectrum, logged
   signals appear as markers, and **+ Log VFO Signal** opens the log form
   prefilled with the VFO frequency, mode and receiver.
-- `/guide` **Shortwave Guide** — getting started with SDR listening, what to
-  hear where, propagation basics, antenna notes.
+- `/guide` **Shortwave Guide** — shortwave broadcast meter-band tiles
+  (120 m–11 m, including 75 m; click one to open the Spectrum Explorer
+  zoomed to that band), a filterable list of notable listening frequencies
+  (time stations, FT8/WSPR watering holes, NAVTEX, weather satellites,
+  beacons…) with **Tune Scope** and **+ Log Heard** actions, then the
+  original guide text: getting started with SDR listening, what to hear
+  where, propagation basics, antenna notes.
 - `/logbook` **Station Logbook** — search/filter your entries, edit or
   delete them, export CSV or ADIF.
 - `/bands` **Band Reference** — the full allocation list grouped by lane,
@@ -68,6 +76,8 @@ never touched by seeding.
 | `GET /api/health` | `{ "status": "ok", ... }` |
 | `GET /api/allocations` | curated allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region) |
 | `GET /api/receivers` | SDR coverage presets (name, notes, ranges) |
+| `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
+| `GET /api/notable` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, source, locked) |
 | `GET /api/log[?q=&mode=&freq_min=&freq_max=]` | logbook entries, newest first |
 | `POST /api/log` | create an entry (`heard_at` RFC 3339, `freq_hz`, `mode`, `station`, `rst`, `receiver`, `antenna`, `notes`) |
 | `GET /api/log/{id}` | one entry |
@@ -76,10 +86,24 @@ never touched by seeding.
 | `GET /api/log/export.csv` | whole logbook as CSV |
 | `GET /api/log/export.adi` | whole logbook as ADIF 3.1.0 (CALL, QSO_DATE, TIME_ON, FREQ in MHz, MODE, RST_RCVD, COMMENT) |
 
+## Explorer deep links
+
+The Spectrum Explorer accepts query parameters (all frequencies in Hz), so
+guide tiles, notable frequencies, and your own bookmarks can link straight
+to a tuned view:
+
+    /?freq=7074000                          tune the VFO, default zoom window
+    /?freq=7074000&low=7000000&high=7300000 tune + set the visible window
+    /?freq=7074000&mode=FT8&station=FT8%20calling&log=1
+                                            tune + open the log form prefilled
+
+With only `freq`, the window spans half a decade (±0.25 in log10) around
+it — wide enough to frame the containing band, tight enough to read.
+Invalid values are ignored or clamped.
+
 ## Data and accuracy notes
 
-- Allocations are hand-curated in `data/allocations.json` (76 entries at
-  v1): Schumann resonance and natural VLF emissions, SLF/VLF naval, NDBs,
+- Allocations are hand-curated in `data/allocations.json` (77 entries): Schumann resonance and natural VLF emissions, SLF/VLF naval, NDBs,
   WWVB/DCF77/MSF, AM broadcast, every HF amateur band with Canadian /
   ITU Region 2 edges (80 m to 4.0 MHz, 40 m to 7.3 MHz, 2 m 144–148 MHz,
   70 cm 430–450 MHz, channelized 60 m), shortwave broadcast bands
@@ -92,6 +116,13 @@ never touched by seeding.
   entry spans the region and the description says "approximate" rather
   than inventing precision. Natural phenomena (Schumann, whistlers,
   sferics) are marked as not-a-allocation in their descriptions.
+- Notable frequencies are hand-curated in `data/notable.json` (34 entries:
+  SAQ, WWVB/DCF77, NAVTEX, CHU and WWV, FT8/WSPR/CW calling frequencies,
+  VOLMET and weather fax examples, APRS, ISS, NOAA APT satellites, ADS-B,
+  GPS L1, ISM/LoRa…). Each has a stable `slug` and `source`/`locked`
+  fields so a future CRUD/settings UI can let you add and edit entries
+  without seed refreshes clobbering your changes. Schedules that vary
+  (SAQ event days, satellite assignments, net times) say so.
 - Receiver coverage in `data/receivers.json` is the manufacturers'
   headline tuning range (RTL-SDR Blog V4, Airspy HF+ Discovery,
   SDRplay RSPdx, HackRF One, plus a generic HF receiver). Real sensitivity
@@ -125,7 +156,8 @@ static single-page app, so there is no Node process at runtime.
 docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to change)
 ```
 
-- The API seeds allocations and receivers from the embedded `data/` on
+- The API seeds allocations, receivers, meter bands and notable
+  frequencies from the embedded `data/` on
   every start, so a fresh volume is immediately useful.
 - The SQLite database lives in the `db` volume, so your logbook survives
   rebuilds. Back it up like any other database file.

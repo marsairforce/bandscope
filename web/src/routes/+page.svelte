@@ -12,6 +12,7 @@
 		type Receiver
 	} from '../lib/api';
 	import { ITU_STRIP, fmtDateTime, fmtFreq, fmtVfo, ituDesignation, wavelength } from '../lib/format';
+	import { parseExplorerLink, windowAround } from '../lib/deeplink';
 	import LogForm from '../lib/LogForm.svelte';
 
 	const MIN_LOG = Math.log10(3);
@@ -48,8 +49,39 @@
 	let showLogForm = $state(false);
 	let editingFreq = $state(false);
 	let freqInput = $state('');
+	// Prefill carried in by a deep link (e.g. Guide "Log Heard").
+	let linkStation = $state('');
+	let linkMode = $state('');
+
+	/** Apply /?freq=&low=&high=&mode=&station=&log=1 deep-link params. */
+	function applyDeepLink() {
+		const link = parseExplorerLink(window.location.search);
+		const clampHz = (hz: number) => Math.min(Math.max(hz, 3), 3e9);
+		if (link.freqHz) vfoHz = Math.round(clampHz(link.freqHz));
+		if (link.lowHz && link.highHz && link.highHz > link.lowHz) {
+			viewLow = Math.log10(clampHz(link.lowHz));
+			viewHigh = Math.log10(clampHz(link.highHz));
+			clampView();
+		} else if (link.freqHz) {
+			const win = windowAround(vfoHz);
+			viewLow = Math.log10(clampHz(win.lowHz));
+			viewHigh = Math.log10(clampHz(win.highHz));
+			clampView();
+		}
+		if (link.mode) {
+			linkMode = link.mode;
+			const wanted = ['USB', 'LSB'].includes(link.mode.toUpperCase())
+				? 'SSB'
+				: link.mode.toUpperCase();
+			const match = PASSBANDS.find((p) => p.mode === wanted);
+			if (match) passband = match;
+		}
+		if (link.station) linkStation = link.station;
+		if (link.openLog) showLogForm = true;
+	}
 
 	onMount(async () => {
+		applyDeepLink();
 		try {
 			[allocations, receivers, logEntries] = await Promise.all([
 				fetchAllocations(),
@@ -144,6 +176,9 @@
 			const labelW = el.querySelector('.lane-label')?.getBoundingClientRect().width ?? 0;
 			const frac = Math.min(Math.max((event.clientX - rect.left - labelW) / trackWidth(el), 0), 1);
 			vfoHz = Math.round(10 ** (viewLow + frac * (viewHigh - viewLow)));
+			// Manual tuning: a deep link's station/mode prefill no longer applies.
+			linkStation = '';
+			linkMode = '';
 		}
 		drag = null;
 	}
@@ -243,7 +278,12 @@
 	<section class="panel">
 		<h2>Log reception at {fmtFreq(vfoHz)}</h2>
 		<LogForm
-			prefill={{ freq_hz: vfoHz, mode: passband.mode, receiver: receiverName }}
+			prefill={{
+				freq_hz: vfoHz,
+				mode: linkMode || passband.mode,
+				station: linkStation,
+				receiver: receiverName
+			}}
 			receivers={receivers.map((r) => r.name)}
 			onsaved={onLogSaved}
 			oncancel={() => (showLogForm = false)}

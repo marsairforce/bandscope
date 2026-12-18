@@ -24,6 +24,47 @@ export interface Receiver {
 	ranges: ReceiverRange[];
 }
 
+export interface ShortwaveBand {
+	id: number;
+	name: string;
+	freq_low_hz: number;
+	freq_high_hz: number;
+	mode: string;
+	note: string;
+}
+
+export type NotableCategory = 'amateur' | 'time_space' | 'aviation_marine' | 'utility';
+
+export interface NotableFrequency {
+	id: number;
+	slug: string;
+	name: string;
+	freq_hz: number;
+	mode: string;
+	category: NotableCategory;
+	location: string;
+	description: string;
+	schedule: string;
+	/** 'seed' = refreshed from data/notable.json; 'user' = edited via CRUD UI (future). */
+	source: string;
+	locked: number;
+}
+
+export const NOTABLE_CATEGORIES: { id: NotableCategory; label: string; color: string }[] = [
+	{ id: 'amateur', label: 'Amateur Radio', color: '#22d3ee' },
+	{ id: 'time_space', label: 'Time & Satellites', color: '#34d399' },
+	{ id: 'aviation_marine', label: 'Aviation & Marine', color: '#60a5fa' },
+	{ id: 'utility', label: 'Utility & ISM', color: '#a78bfa' }
+];
+
+export function notableCategoryLabel(category: NotableCategory): string {
+	return NOTABLE_CATEGORIES.find((c) => c.id === category)?.label ?? category;
+}
+
+export function notableCategoryColor(category: NotableCategory): string {
+	return NOTABLE_CATEGORIES.find((c) => c.id === category)?.color ?? '#94a3b8';
+}
+
 export interface LogEntry {
 	id: number;
 	heard_at: string;
@@ -62,6 +103,8 @@ async function getJson<T>(url: string): Promise<T> {
 
 export const fetchAllocations = () => getJson<Allocation[]>('/api/allocations');
 export const fetchReceivers = () => getJson<Receiver[]>('/api/receivers');
+export const fetchShortwaveBands = () => getJson<ShortwaveBand[]>('/api/shortwave-bands');
+export const fetchNotable = () => getJson<NotableFrequency[]>('/api/notable');
 
 export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<LogEntry[]> {
 	const qs = new URLSearchParams();

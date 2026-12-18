@@ -19,6 +19,8 @@ use tower_http::cors::CorsLayer;
 
 const ALLOCATIONS_JSON: &str = include_str!("../data/allocations.json");
 const RECEIVERS_JSON: &str = include_str!("../data/receivers.json");
+const SHORTWAVE_BANDS_JSON: &str = include_str!("../data/shortwave_bands.json");
+const NOTABLE_JSON: &str = include_str!("../data/notable.json");
 
 // ---------- models ----------
 
@@ -69,6 +71,60 @@ struct ReceiverSeed {
     #[serde(default)]
     notes: String,
     ranges: Vec<ReceiverRange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct ShortwaveBand {
+    id: i64,
+    name: String,
+    freq_low_hz: f64,
+    freq_high_hz: f64,
+    mode: String,
+    note: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShortwaveBandSeed {
+    name: String,
+    freq_low_hz: f64,
+    freq_high_hz: f64,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct NotableFrequency {
+    id: i64,
+    slug: String,
+    name: String,
+    freq_hz: f64,
+    mode: String,
+    category: String,
+    location: String,
+    description: String,
+    schedule: String,
+    /// 'seed' (refreshed from data/notable.json at startup) or 'user'
+    /// (created/edited via the future CRUD UI; never seed-refreshed).
+    source: String,
+    locked: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct NotableSeed {
+    slug: String,
+    name: String,
+    freq_hz: f64,
+    #[serde(default)]
+    mode: String,
+    category: String,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    schedule: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -163,6 +219,30 @@ async fn list_receivers(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Re
         })
         .collect();
     Ok(Json(receivers))
+}
+
+async fn list_shortwave_bands(
+    State(pool): State<SqlitePool>,
+) -> ApiResult<Json<Vec<ShortwaveBand>>> {
+    let rows = sqlx::query_as::<_, ShortwaveBand>(
+        "SELECT id, name, freq_low_hz, freq_high_hz, mode, note \
+         FROM shortwave_bands ORDER BY freq_low_hz",
+    )
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn list_notable(
+    State(pool): State<SqlitePool>,
+) -> ApiResult<Json<Vec<NotableFrequency>>> {
+    let rows = sqlx::query_as::<_, NotableFrequency>(
+        "SELECT id, slug, name, freq_hz, mode, category, location, description, schedule, \
+         source, locked FROM notable_frequencies ORDER BY freq_hz",
+    )
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
 }
 
 fn validate(input: &LogInput) -> ApiResult<()> {
@@ -442,10 +522,56 @@ async fn seed(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     }
+    let bands: Vec<ShortwaveBandSeed> = serde_json::from_str(SHORTWAVE_BANDS_JSON)?;
+    for b in &bands {
+        sqlx::query(
+            "INSERT INTO shortwave_bands (name, freq_low_hz, freq_high_hz, mode, note) \
+             VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT(name) DO UPDATE SET freq_low_hz = excluded.freq_low_hz, \
+               freq_high_hz = excluded.freq_high_hz, mode = excluded.mode, note = excluded.note",
+        )
+        .bind(&b.name)
+        .bind(b.freq_low_hz)
+        .bind(b.freq_high_hz)
+        .bind(&b.mode)
+        .bind(&b.note)
+        .execute(pool)
+        .await?;
+    }
+    let notable: Vec<NotableSeed> = serde_json::from_str(NOTABLE_JSON)?;
+    for n in &notable {
+        // CRUD-ready reconciliation: seed refresh only touches rows
+        // still marked source='seed' and unlocked. A row the user has
+        // edited (source='user') or locked keeps their version; a
+        // seed slug the user deleted outright would be re-inserted,
+        // which the future CRUD UI can prevent by locking/tombstoning.
+        sqlx::query(
+            "INSERT INTO notable_frequencies \
+               (slug, name, freq_hz, mode, category, location, description, schedule, source, locked) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'seed', 0) \
+             ON CONFLICT(slug) DO UPDATE SET name = excluded.name, \
+               freq_hz = excluded.freq_hz, mode = excluded.mode, \
+               category = excluded.category, location = excluded.location, \
+               description = excluded.description, schedule = excluded.schedule \
+             WHERE notable_frequencies.source = 'seed' AND notable_frequencies.locked = 0",
+        )
+        .bind(&n.slug)
+        .bind(&n.name)
+        .bind(n.freq_hz)
+        .bind(&n.mode)
+        .bind(&n.category)
+        .bind(&n.location)
+        .bind(&n.description)
+        .bind(&n.schedule)
+        .execute(pool)
+        .await?;
+    }
     println!(
-        "seeded {} allocations, {} receivers",
+        "seeded {} allocations, {} receivers, {} shortwave bands, {} notable frequencies",
         allocations.len(),
-        receivers.len()
+        receivers.len(),
+        bands.len(),
+        notable.len()
     );
     Ok(())
 }
@@ -472,6 +598,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/health", get(health))
         .route("/api/allocations", get(list_allocations))
         .route("/api/receivers", get(list_receivers))
+        .route("/api/shortwave-bands", get(list_shortwave_bands))
+        .route("/api/notable", get(list_notable))
         .route("/api/log", get(list_log).post(create_log))
         .route("/api/log/export.csv", get(export_csv))
         .route("/api/log/export.adi", get(export_adif))
@@ -545,6 +673,48 @@ mod tests {
         assert!(!receivers.is_empty());
         for r in &receivers {
             assert!(!r.ranges.is_empty(), "{}", r.name);
+        }
+    }
+
+    #[test]
+    fn guide_data_parses_and_is_sane() {
+        let bands: Vec<ShortwaveBandSeed> = serde_json::from_str(SHORTWAVE_BANDS_JSON).unwrap();
+        assert_eq!(bands.len(), 13); // 120m..11m including 75m
+        let allocations: Vec<AllocationSeed> = serde_json::from_str(ALLOCATIONS_JSON).unwrap();
+        for b in &bands {
+            assert!(b.freq_low_hz > 0.0 && b.freq_high_hz > b.freq_low_hz, "{}", b.name);
+            assert!(!b.note.is_empty(), "{}", b.name);
+            // Tile ranges must match the broadcast allocation of the
+            // same meter band, so the guide and explorer agree.
+            let alloc = allocations
+                .iter()
+                .find(|a| {
+                    a.lane == "broadcast"
+                        && a.freq_low_hz == b.freq_low_hz
+                        && a.freq_high_hz == b.freq_high_hz
+                })
+                .unwrap_or_else(|| panic!("no matching broadcast allocation for {}", b.name));
+            assert!(
+                alloc.name.starts_with(&b.name.replace('m', " m")),
+                "{} vs {}",
+                b.name,
+                alloc.name
+            );
+        }
+        let notable: Vec<NotableSeed> = serde_json::from_str(NOTABLE_JSON).unwrap();
+        assert!(notable.len() >= 24);
+        let mut slugs: Vec<&str> = notable.iter().map(|n| n.slug.as_str()).collect();
+        slugs.sort_unstable();
+        slugs.dedup();
+        assert_eq!(slugs.len(), notable.len(), "slugs must be unique");
+        for n in &notable {
+            assert!(n.freq_hz > 0.0, "{}", n.slug);
+            assert!(
+                ["amateur", "time_space", "aviation_marine", "utility"].contains(&n.category.as_str()),
+                "{}",
+                n.slug
+            );
+            assert!(!n.description.is_empty(), "{}", n.slug);
         }
     }
 

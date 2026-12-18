@@ -1,8 +1,138 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import {
+		NOTABLE_CATEGORIES,
+		fetchNotable,
+		fetchShortwaveBands,
+		notableCategoryColor,
+		notableCategoryLabel,
+		type NotableCategory,
+		type NotableFrequency,
+		type ShortwaveBand
+	} from '../../lib/api';
+	import { explorerUrl, tuneUrl } from '../../lib/deeplink';
+
+	let bands = $state<ShortwaveBand[]>([]);
+	let notable = $state<NotableFrequency[]>([]);
+	let loadError = $state('');
+	let category = $state<NotableCategory | 'all'>('all');
+
+	onMount(async () => {
+		try {
+			[bands, notable] = await Promise.all([fetchShortwaveBands(), fetchNotable()]);
+		} catch (e) {
+			loadError = e instanceof Error ? e.message : String(e);
+		}
+	});
+
+	const visible = $derived(
+		category === 'all' ? notable : notable.filter((n) => n.category === category)
+	);
+
+	/** Prototype-style frequency: 17.200 kHz, 7.074 MHz, 1575.420 MHz. */
+	function fmtNotable(hz: number): string {
+		if (hz < 1e6) return `${(hz / 1e3).toFixed(3)} kHz`;
+		const mhz = (hz / 1e6).toFixed(4).replace(/0$/, '');
+		return `${mhz} MHz`;
+	}
+
+	function bandUrl(band: ShortwaveBand): string {
+		// VFO at the geometric centre: the middle of the tile on a log scale.
+		return explorerUrl({
+			freqHz: Math.sqrt(band.freq_low_hz * band.freq_high_hz),
+			lowHz: band.freq_low_hz,
+			highHz: band.freq_high_hz
+		});
+	}
+
+	function logUrl(n: NotableFrequency): string {
+		return explorerUrl({
+			freqHz: n.freq_hz,
+			mode: n.mode,
+			station: n.name,
+			openLog: true
+		});
+	}
+</script>
+
 <h1>Shortwave Guide</h1>
 <p class="muted">
 	A plain-language starting point for listening with an SDR: what is out there, when to hear it,
 	and what actually matters (mostly the antenna).
 </p>
+
+{#if loadError}
+	<p class="error">Could not load guide data from the API: {loadError}. Is the backend running on :3000?</p>
+{/if}
+
+<section class="panel">
+	<h2>Shortwave Broadcast Meter Bands (120m – 11m)</h2>
+	<p class="muted">
+		Lower meter bands (120m–41m) propagate best at night and twilight; higher bands (31m–11m)
+		shine during daylight. Click any band to inspect it on the spectrum.
+	</p>
+	<div class="tiles">
+		{#each bands as band (band.id)}
+			<a class="tile" href={bandUrl(band)}>
+				<span class="tile-head">
+					<strong>{band.name}</strong>
+					<span class="muted">{band.mode}</span>
+				</span>
+				<span class="mono tile-range">
+					{(band.freq_low_hz / 1e6).toFixed(3)} MHz – {(band.freq_high_hz / 1e6).toFixed(3)} MHz
+				</span>
+				<span class="muted tile-note">{band.note}</span>
+			</a>
+		{/each}
+	</div>
+</section>
+
+<section class="panel">
+	<div class="notable-head">
+		<div>
+			<h2>Notable SDR &amp; Shortwave Listening Frequencies</h2>
+			<p class="muted">
+				Reliable worldwide signals, amateur digital calling frequencies, weather satellites, and
+				beacons to test your SDR antenna.
+			</p>
+		</div>
+		<div class="filters">
+			<button class:active={category === 'all'} onclick={() => (category = 'all')}>
+				All Signals
+			</button>
+			{#each NOTABLE_CATEGORIES as c (c.id)}
+				<button class:active={category === c.id} onclick={() => (category = c.id)}>
+					{c.label}
+				</button>
+			{/each}
+		</div>
+	</div>
+	{#each visible as n (n.slug)}
+		<article class="notable">
+			<div class="notable-main">
+				<div class="notable-meta mono">
+					<span class="notable-freq">{fmtNotable(n.freq_hz)}</span>
+					<span class="muted">· {n.mode} ·</span>
+					<span style="color:{notableCategoryColor(n.category)}">
+						{notableCategoryLabel(n.category)}
+					</span>
+					<span class="muted">· {n.location}</span>
+				</div>
+				<h3>{n.name}</h3>
+				<p class="muted">
+					{n.description}
+					{#if n.schedule}<span class="schedule">({n.schedule})</span>{/if}
+				</p>
+			</div>
+			<div class="notable-actions">
+				<a class="btn" href={tuneUrl(n.freq_hz)}>Tune Scope</a>
+				<a class="btn log-btn" href={logUrl(n)}>+ Log Heard</a>
+			</div>
+		</article>
+	{:else}
+		<p class="muted">No notable frequencies in this category yet.</p>
+	{/each}
+</section>
 
 <section class="panel">
 	<h2>The one-sentence version</h2>
@@ -202,5 +332,117 @@
 
 	p {
 		line-height: 1.55;
+	}
+
+	.tiles {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+		gap: 0.7rem;
+		margin-top: 0.9rem;
+	}
+
+	.tile {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		background: var(--panel-2);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.7rem 0.8rem;
+		color: var(--text);
+	}
+
+	.tile:hover {
+		border-color: #f59e0b;
+		text-decoration: none;
+	}
+
+	.tile-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+	}
+
+	.tile-head strong {
+		color: #fbbf24;
+		font-size: 1.05rem;
+	}
+
+	.tile-range {
+		font-size: 0.88rem;
+	}
+
+	.tile-note {
+		font-size: 0.85rem;
+		line-height: 1.4;
+	}
+
+	.notable-head {
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+		flex-wrap: wrap;
+		align-items: start;
+	}
+
+	.notable-head h2 {
+		margin-top: 0;
+	}
+
+	.filters {
+		display: flex;
+		gap: 0.4rem;
+		flex-wrap: wrap;
+	}
+
+	.notable {
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+		flex-wrap: wrap;
+		padding: 0.9rem 0;
+		border-bottom: 1px solid #16202f;
+	}
+
+	.notable:last-of-type {
+		border-bottom: none;
+	}
+
+	.notable-main {
+		flex: 1 1 28rem;
+	}
+
+	.notable-meta {
+		font-size: 0.88rem;
+	}
+
+	.notable-freq {
+		color: var(--accent);
+		font-weight: 700;
+		font-size: 1rem;
+	}
+
+	.notable h3 {
+		margin: 0.35rem 0 0.25rem;
+		font-size: 1rem;
+	}
+
+	.notable p {
+		margin: 0;
+	}
+
+	.schedule {
+		opacity: 0.8;
+	}
+
+	.notable-actions {
+		display: flex;
+		gap: 0.5rem;
+		align-items: center;
+	}
+
+	.log-btn {
+		border-color: var(--accent-dark);
+		color: var(--accent);
 	}
 </style>
