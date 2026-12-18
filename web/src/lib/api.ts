@@ -100,6 +100,51 @@ export interface Country {
 
 export type NotableInput = Omit<NotableFrequency, 'id' | 'source' | 'locked' | 'deleted'>;
 
+export interface HomeLocation {
+	label: string;
+	latitude: number;
+	longitude: number;
+	grid: string;
+}
+
+export interface Repeater {
+	id: number;
+	slug: string;
+	callsign: string;
+	output_freq_hz: number;
+	offset_hz: number;
+	input_freq_hz: number;
+	tone_hz: number | null;
+	mode: string;
+	city: string;
+	province_state: string;
+	country: string;
+	latitude: number | null;
+	longitude: number | null;
+	sponsor: string;
+	notes: string;
+	retired_as_of: string | null;
+	source: string;
+	locked: number;
+	deleted: number;
+	/** From home location, when both home and coordinates are set. */
+	distance_km: number | null;
+	bearing_deg: number | null;
+}
+
+export type RepeaterInput = Omit<
+	Repeater,
+	'id' | 'input_freq_hz' | 'source' | 'locked' | 'deleted' | 'distance_km' | 'bearing_deg'
+>;
+
+export interface RepeaterImportResult {
+	format: string;
+	added: number;
+	updated: number;
+	skipped: number;
+	errors: string[];
+}
+
 export interface CollectionStatus {
 	name: string;
 	file: string;
@@ -182,6 +227,9 @@ export const fetchModes = () => getJson<Mode[]>('/api/modes');
 export const fetchReferences = () => getJson<ExternalReference[]>('/api/references');
 export const fetchCountries = () => getJson<Country[]>('/api/countries');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
+export const fetchHome = () => getJson<HomeLocation | null>('/api/settings/home');
+export const fetchRepeaters = (includeDeleted = false) =>
+	getJson<Repeater[]>(`/api/repeaters${includeDeleted ? '?include_deleted=1' : ''}`);
 
 export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<LogEntry[]> {
 	const qs = new URLSearchParams();
@@ -225,6 +273,25 @@ export const deleteNotable = (slug: string) =>
 export const restoreNotable = (slug: string) =>
 	sendJson<NotableFrequency>(`/api/notable/${encodeURIComponent(slug)}/restore`, 'POST');
 
+export const setHome = (input: {
+	label: string;
+	latitude: number | null;
+	longitude: number | null;
+	grid: string | null;
+}) => sendJson<HomeLocation>('/api/settings/home', 'PUT', input);
+export const clearHome = () => sendJson<void>('/api/settings/home', 'DELETE');
+
+export const createRepeater = (input: RepeaterInput) =>
+	sendJson<Repeater>('/api/repeaters', 'POST', input);
+export const updateRepeater = (slug: string, input: RepeaterInput) =>
+	sendJson<Repeater>(`/api/repeaters/${encodeURIComponent(slug)}`, 'PUT', input);
+export const deleteRepeater = (slug: string) =>
+	sendJson<void>(`/api/repeaters/${encodeURIComponent(slug)}`, 'DELETE');
+export const restoreRepeater = (slug: string) =>
+	sendJson<Repeater>(`/api/repeaters/${encodeURIComponent(slug)}/restore`, 'POST');
+export const importRepeaters = (csv: string) =>
+	sendJson<RepeaterImportResult>('/api/repeaters/import', 'POST', { csv });
+
 export interface ReloadResult {
 	results: { collection: string; preview: boolean; diff: CollectionDiff }[];
 }
@@ -235,7 +302,7 @@ export const settingsReset = (collection: string | null) =>
 		collection
 	});
 export const settingsExport = (collection: string | null, mode: 'overlay' | 'seed') =>
-	sendJson<{ results: { collection: string; mode: string; path: string; rows_written: number }[] }>(
+	sendJson<{ results: { collection: string; mode: string; path: string; rows_written: number; skipped?: boolean }[] }>(
 		'/api/settings/export',
 		'POST',
 		{ collection, mode }

@@ -13,6 +13,7 @@
 
 use anyhow::{Context, bail};
 use serde::Serialize;
+use sqlx::Row as SqlxRow;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,32 @@ pub const COLLECTIONS: &[CollectionDef] = &[
         columns: &["slug", "title", "publisher", "url", "authority", "last_checked"],
         embedded: include_str!("../data/references.csv"),
     },
+    CollectionDef {
+        // User-layer only: seed ships header-only (directory data may
+        // not be bundled/redistributed); rows arrive by import/fetch.
+        name: "repeaters",
+        table: "repeaters",
+        file: "repeaters.csv",
+        key: "slug",
+        sort_column: "output_freq_hz",
+        columns: &[
+            "slug",
+            "callsign",
+            "output_freq_hz",
+            "offset_hz",
+            "tone_hz",
+            "mode",
+            "city",
+            "province_state",
+            "country",
+            "latitude",
+            "longitude",
+            "sponsor",
+            "notes",
+            "retired_as_of",
+        ],
+        embedded: include_str!("../data/repeaters.csv"),
+    },
 ];
 
 pub fn collection(name: &str) -> Option<&'static CollectionDef> {
@@ -178,7 +205,7 @@ pub fn parse_csv(text: &str, def: &CollectionDef) -> anyhow::Result<Vec<Row>> {
     Ok(rows)
 }
 
-fn parse_csv_records(text: &str) -> anyhow::Result<Vec<Vec<String>>> {
+pub fn parse_csv_records(text: &str) -> anyhow::Result<Vec<Vec<String>>> {
     let mut records = Vec::new();
     let mut record: Vec<String> = Vec::new();
     let mut field = String::new();
@@ -555,6 +582,34 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
                 ]));
             }
         }
+        "repeaters" => {
+            // 17 columns exceeds sqlx tuple FromRow arity; read by name.
+            let db = sqlx::query(
+                "SELECT slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, city, province_state, country, latitude, longitude, sponsor, notes, retired_as_of, source, locked, deleted FROM repeaters",
+            ).fetch_all(pool).await?;
+            for r in db {
+                let opt_num = |v: Option<f64>| v.map(format_num).unwrap_or_default();
+                rows.push(BTreeMap::from([
+                    ("slug".into(), r.try_get::<String, _>("slug")?),
+                    ("callsign".into(), r.try_get::<String, _>("callsign")?),
+                    ("output_freq_hz".into(), format_num(r.try_get::<f64, _>("output_freq_hz")?)),
+                    ("offset_hz".into(), format_num(r.try_get::<f64, _>("offset_hz")?)),
+                    ("tone_hz".into(), opt_num(r.try_get::<Option<f64>, _>("tone_hz")?)),
+                    ("mode".into(), r.try_get::<String, _>("mode")?),
+                    ("city".into(), r.try_get::<String, _>("city")?),
+                    ("province_state".into(), r.try_get::<String, _>("province_state")?),
+                    ("country".into(), r.try_get::<String, _>("country")?),
+                    ("latitude".into(), opt_num(r.try_get::<Option<f64>, _>("latitude")?)),
+                    ("longitude".into(), opt_num(r.try_get::<Option<f64>, _>("longitude")?)),
+                    ("sponsor".into(), r.try_get::<String, _>("sponsor")?),
+                    ("notes".into(), r.try_get::<String, _>("notes")?),
+                    ("retired_as_of".into(), r.try_get::<Option<String>, _>("retired_as_of")?.unwrap_or_default()),
+                    ("_source".into(), r.try_get::<String, _>("source")?),
+                    ("_locked".into(), r.try_get::<i64, _>("locked")?.to_string()),
+                    ("_deleted".into(), r.try_get::<i64, _>("deleted")?.to_string()),
+                ]));
+            }
+        }
         "references" => {
             let db = sqlx::query_as::<_, (String, String, String, String, String, String, String, i64, i64)>(
                 "SELECT slug, title, publisher, url, authority, last_checked, source, locked, deleted FROM external_references",
@@ -631,6 +686,18 @@ pub async fn replace_db_rows(
                 sqlx::query("INSERT INTO countries (code, name, region, regulator, reference_url, notes, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
                     .bind(get(row, "code")).bind(get(row, "name")).bind(get(row, "region"))
                     .bind(get(row, "regulator")).bind(get(row, "reference_url")).bind(get(row, "notes"))
+                    .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
+            }
+            "repeaters" => {
+                let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
+                sqlx::query("INSERT INTO repeaters (slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, city, province_state, country, latitude, longitude, sponsor, notes, retired_as_of, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(get(row, "slug")).bind(get(row, "callsign"))
+                    .bind(get_f64(row, "output_freq_hz")).bind(get_f64(row, "offset_hz"))
+                    .bind(get_opt_f64(row, "tone_hz")).bind(get(row, "mode"))
+                    .bind(get(row, "city")).bind(get(row, "province_state")).bind(get(row, "country"))
+                    .bind(get_opt_f64(row, "latitude")).bind(get_opt_f64(row, "longitude"))
+                    .bind(get(row, "sponsor")).bind(get(row, "notes"))
+                    .bind({ let v = get(row, "retired_as_of").trim(); if v.is_empty() { None } else { Some(v.to_string()) } })
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             "references" => {
@@ -731,11 +798,22 @@ pub async fn seed_if_empty(pool: &SqlitePool, dir: &Path) -> anyhow::Result<Vec<
         let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {}", def.table))
             .fetch_one(pool)
             .await?;
-        if count == 0 {
+        // An empty table that has been initialized before (state row
+        // exists) stays empty: Reset of a header-only seed (repeaters)
+        // must not resurrect the overlay on next startup.
+        let initialized: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM collection_state WHERE collection = ?",
+        )
+        .bind(def.name)
+        .fetch_one(pool)
+        .await?;
+        if count == 0 && initialized == 0 {
             let rows = load_merged(dir, def)?;
             replace_db_rows(pool, def, &rows).await?;
             touch_state(pool, def, false, true).await?;
-            loaded.push(format!("{} ({})", def.name, rows.len()));
+            if !rows.is_empty() {
+                loaded.push(format!("{} ({})", def.name, rows.len()));
+            }
         }
     }
     Ok(loaded)
@@ -806,6 +884,8 @@ pub struct ExportResult {
     pub mode: String,
     pub path: String,
     pub rows_written: usize,
+    #[serde(default)]
+    pub skipped: bool,
 }
 
 pub async fn export(
@@ -814,6 +894,18 @@ pub async fn export(
     def: &CollectionDef,
     mode: &str,
 ) -> anyhow::Result<ExportResult> {
+    // Repeaters are user-layer only: never write them into the seed
+    // file (directory data may not be redistributed). Bulk seed
+    // exports skip the collection instead of failing the whole run.
+    if def.name == "repeaters" && mode == "seed" {
+        return Ok(ExportResult {
+            collection: def.name.to_string(),
+            mode: mode.to_string(),
+            path: dir.join(def.file).display().to_string(),
+            rows_written: 0,
+            skipped: true,
+        });
+    }
     let db = read_db_rows(pool, def).await?;
     let (rows, path, include_deleted) = match mode {
         "overlay" => {
@@ -839,6 +931,7 @@ pub async fn export(
         mode: mode.to_string(),
         path: path.display().to_string(),
         rows_written: n,
+        skipped: false,
     })
 }
 
@@ -849,6 +942,12 @@ pub async fn apply_overlay(
     dir: &Path,
     def: &CollectionDef,
 ) -> anyhow::Result<ExportResult> {
+    if def.name == "repeaters" {
+        bail!(
+            "repeaters are user-layer only and cannot be flattened into the seed file \
+             (directory data may not be redistributed); export the overlay instead"
+        );
+    }
     // Export current DB state as overlay first, so GUI edits that were
     // never exported are included in the flatten.
     export(pool, dir, def, "overlay").await?;
@@ -876,6 +975,7 @@ pub async fn apply_overlay(
         mode: "apply-overlay".into(),
         path: path.display().to_string(),
         rows_written: visible.len(),
+        skipped: false,
     })
 }
 
@@ -958,7 +1058,8 @@ mod tests {
     fn embedded_seed_files_parse() {
         for def in COLLECTIONS {
             let rows = parse_csv(def.embedded, def).unwrap();
-            assert!(!rows.is_empty(), "{}", def.name);
+            // repeaters seed is header-only by design (user-layer only)
+            assert!(!rows.is_empty() || def.name == "repeaters", "{}", def.name);
             let mut keys: Vec<&str> = rows.iter().map(|r| key_of(def, r)).collect();
             keys.sort_unstable();
             keys.dedup();

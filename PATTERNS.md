@@ -192,3 +192,30 @@ overlay CSV column, Settings date field, API date validation).
 
 **Divergence.** Periodic Lab analogue: deprecated/superseded entries
 stay visible-but-marked rather than vanishing from the reference.
+
+## 2026-12-18 — User-layer-only collections (licensed data)
+
+**Pattern.** Some collections must never ship data: repeater
+directories (RepeaterBook) require a per-user API token and written
+permission for offline bundling/redistribution. The overlay lifecycle
+absorbs this without a special case in the data model — the seed CSV
+ships header-only, every real row is user-layer (CRUD, CSV/CHIRP
+import, or a `fetch` verb using the user's own token into the
+gitignored overlay), and the two operations that would leak user data
+into git (export-to-seed, apply-overlay) refuse the collection by
+name; bulk runs skip it with a printed note. First-run seeding checks
+collection state, not just emptiness, so Reset of a header-only seed
+does not resurrect the overlay on next startup.
+
+**Where used.** Bandscope `feat/repeaters` (repeaters collection,
+home location, distance/bearing, CHIRP import/export, fetch verb).
+Periodic Lab analogue: any future licensed dataset (e.g. a commercial
+materials database) enters the same way — schema and tooling in git,
+data in the overlay.
+
+**Divergence.** Coordinates are kept for distance/bearing but
+repeaters get no map pins: VHF is local scale, and a world map full of
+repeater pins is clutter, not reference (Travis's call). The map stays
+for notable transmitters and logbook entries. Home location is
+database-only state, never a file: it is personal, and files are the
+shareable layer.

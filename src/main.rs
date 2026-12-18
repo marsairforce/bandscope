@@ -515,6 +515,884 @@ async fn restore_notable(
     Ok(Json(get_notable(&pool, &slug).await?))
 }
 
+
+// ---------- home location + repeaters ----------
+//
+// Repeaters are user-layer only: directory data (RepeaterBook) may
+// not be bundled or redistributed, so the seed CSV is header-only and
+// rows arrive by CRUD, CSV/CHIRP import, or `fetch repeaters` with
+// the user's own token into the gitignored overlay. Coordinates are
+// kept for distance/bearing from home; repeaters deliberately get no
+// map pins (VHF is local scale; the world map would just clutter).
+
+#[derive(Debug, Clone, Serialize)]
+struct HomeLocation {
+    label: String,
+    latitude: f64,
+    longitude: f64,
+    grid: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HomeInput {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    /// Maidenhead locator alternative to lat/lon (centre is used).
+    #[serde(default)]
+    grid: Option<String>,
+}
+
+async fn get_home(pool: &SqlitePool) -> ApiResult<Option<HomeLocation>> {
+    let row = sqlx::query_as::<_, (String, f64, f64)>(
+        "SELECT label, latitude, longitude FROM home_location WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(label, latitude, longitude)| HomeLocation {
+        grid: maidenhead(latitude, longitude),
+        label,
+        latitude,
+        longitude,
+    }))
+}
+
+async fn home_location(State(pool): State<SqlitePool>) -> ApiResult<Json<Option<HomeLocation>>> {
+    Ok(Json(get_home(&pool).await?))
+}
+
+async fn set_home_location(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<HomeInput>,
+) -> ApiResult<Json<HomeLocation>> {
+    let grid = input.grid.as_deref().map(str::trim).filter(|g| !g.is_empty());
+    let (latitude, longitude) = match (input.latitude, input.longitude, grid) {
+        (Some(lat), Some(lon), g) => {
+            if let Some(g) = g {
+                grid_to_latlon(g).ok_or_else(|| {
+                    ApiError(StatusCode::BAD_REQUEST, format!("invalid Maidenhead grid '{g}'"))
+                })?;
+            }
+            validate_coordinates(Some(lat), Some(lon))?;
+            (lat, lon)
+        }
+        (None, None, Some(g)) => grid_to_latlon(g).ok_or_else(|| {
+            ApiError(StatusCode::BAD_REQUEST, format!("invalid Maidenhead grid '{g}'"))
+        })?,
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "give latitude+longitude, or a Maidenhead grid".into(),
+            ));
+        }
+    };
+    sqlx::query(
+        "INSERT INTO home_location (id, label, latitude, longitude) VALUES (1, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET label = excluded.label, \
+           latitude = excluded.latitude, longitude = excluded.longitude",
+    )
+    .bind(input.label.trim())
+    .bind(latitude)
+    .bind(longitude)
+    .execute(&pool)
+    .await?;
+    Ok(Json(get_home(&pool).await?.unwrap()))
+}
+
+async fn clear_home_location(State(pool): State<SqlitePool>) -> ApiResult<StatusCode> {
+    sqlx::query("DELETE FROM home_location WHERE id = 1")
+        .execute(&pool)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Centre of a Maidenhead locator (4 or 6 chars), WGS84 degrees.
+fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
+    let g: Vec<char> = grid.trim().to_ascii_uppercase().chars().collect();
+    if g.len() != 4 && g.len() != 6 {
+        return None;
+    }
+    let field = |c: char| ('A'..='R').contains(&c).then_some(c as i32 - 'A' as i32);
+    let digit = |c: char| c.to_digit(10).map(|d| d as i32);
+    let mut lon = -180.0 + field(g[0])? as f64 * 20.0 + digit(g[2])? as f64 * 2.0;
+    let mut lat = -90.0 + field(g[1])? as f64 * 10.0 + digit(g[3])? as f64;
+    if g.len() == 6 {
+        let sub = |c: char| ('A'..='X').contains(&c).then_some(c as i32 - 'A' as i32);
+        lon += sub(g[4])? as f64 * (5.0 / 60.0) + 2.5 / 60.0;
+        lat += sub(g[5])? as f64 * (2.5 / 60.0) + 1.25 / 60.0;
+    } else {
+        lon += 1.0;
+        lat += 0.5;
+    }
+    Some((lat, lon))
+}
+
+/// Great-circle distance, km (haversine, mean Earth radius).
+fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let r = 6371.0088;
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dp = (lat2 - lat1).to_radians();
+    let dl = (lon2 - lon1).to_radians();
+    let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * r * a.sqrt().asin()
+}
+
+/// Initial great-circle bearing, degrees clockwise from north.
+fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dl = (lon2 - lon1).to_radians();
+    let y = dl.sin() * p2.cos();
+    let x = p1.cos() * p2.sin() - p1.sin() * p2.cos() * dl.cos();
+    (y.atan2(x).to_degrees() + 360.0) % 360.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct RepeaterRow {
+    id: i64,
+    slug: String,
+    callsign: String,
+    output_freq_hz: f64,
+    offset_hz: f64,
+    tone_hz: Option<f64>,
+    mode: String,
+    city: String,
+    province_state: String,
+    country: String,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+    sponsor: String,
+    notes: String,
+    retired_as_of: Option<String>,
+    source: String,
+    locked: i64,
+    deleted: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Repeater {
+    #[serde(flatten)]
+    row: RepeaterRow,
+    input_freq_hz: f64,
+    distance_km: Option<f64>,
+    bearing_deg: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RepeaterInput {
+    #[serde(default)]
+    slug: Option<String>,
+    callsign: String,
+    output_freq_hz: f64,
+    #[serde(default)]
+    offset_hz: f64,
+    #[serde(default)]
+    tone_hz: Option<f64>,
+    #[serde(default = "default_repeater_mode")]
+    mode: String,
+    #[serde(default)]
+    city: String,
+    #[serde(default)]
+    province_state: String,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
+    #[serde(default)]
+    sponsor: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default)]
+    retired_as_of: Option<String>,
+}
+
+fn default_repeater_mode() -> String {
+    "FM".into()
+}
+
+fn validate_repeater(input: &RepeaterInput) -> ApiResult<()> {
+    if input.callsign.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "callsign is required".into()));
+    }
+    if !(input.output_freq_hz > 0.0) || !input.output_freq_hz.is_finite() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "output_freq_hz must be positive".into()));
+    }
+    if !input.offset_hz.is_finite() || input.output_freq_hz + input.offset_hz <= 0.0 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "offset_hz must keep input frequency positive".into()));
+    }
+    if let Some(tone) = input.tone_hz {
+        if !tone.is_finite() || !(50.0..=300.0).contains(&tone) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "tone_hz must be a CTCSS tone (50-300 Hz) or null".into()));
+        }
+    }
+    if let Some(date) = &input.retired_as_of {
+        if !valid_iso_date(date) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "retired_as_of must be yyyy-mm-dd or null".into()));
+        }
+    }
+    validate_coordinates(input.latitude, input.longitude)
+}
+
+const REPEATER_COLUMNS: &str = "id, slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, \
+    city, province_state, country, latitude, longitude, sponsor, notes, retired_as_of, \
+    source, locked, deleted";
+
+fn repeater_slug(input: &RepeaterInput) -> String {
+    input
+        .slug
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| slugify(&input.callsign, input.output_freq_hz))
+}
+
+async fn get_repeater_row(pool: &SqlitePool, slug: &str) -> ApiResult<RepeaterRow> {
+    Ok(sqlx::query_as::<_, RepeaterRow>(&format!(
+        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE slug = ?"
+    ))
+    .bind(slug)
+    .fetch_one(pool)
+    .await?)
+}
+
+fn decorate_repeater(row: RepeaterRow, home: &Option<HomeLocation>) -> Repeater {
+    let (distance_km, bearing) = match (home, row.latitude, row.longitude) {
+        (Some(h), Some(lat), Some(lon)) => (
+            Some(haversine_km(h.latitude, h.longitude, lat, lon)),
+            Some(bearing_deg(h.latitude, h.longitude, lat, lon)),
+        ),
+        _ => (None, None),
+    };
+    Repeater {
+        input_freq_hz: row.output_freq_hz + row.offset_hz,
+        distance_km,
+        bearing_deg: bearing,
+        row,
+    }
+}
+
+async fn list_repeaters(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<NotableQuery>,
+) -> ApiResult<Json<Vec<Repeater>>> {
+    let include_deleted = query.include_deleted.unwrap_or(0) != 0;
+    let rows = sqlx::query_as::<_, RepeaterRow>(&format!(
+        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE (? = 1 OR deleted = 0) \
+         ORDER BY output_freq_hz, callsign"
+    ))
+    .bind(if include_deleted { 1_i64 } else { 0 })
+    .fetch_all(&pool)
+    .await?;
+    let home = get_home(&pool).await?;
+    let mut out: Vec<Repeater> = rows.into_iter().map(|r| decorate_repeater(r, &home)).collect();
+    if home.is_some() {
+        // Nearest first; repeaters without coordinates sink to the end.
+        out.sort_by(|a, b| match (a.distance_km, b.distance_km) {
+            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.row.output_freq_hz.partial_cmp(&b.row.output_freq_hz).unwrap_or(std::cmp::Ordering::Equal),
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Insert or replace by slug in the user layer. Returns true if new.
+async fn upsert_repeater(pool: &SqlitePool, input: &RepeaterInput) -> ApiResult<bool> {
+    validate_repeater(input)?;
+    let slug = repeater_slug(input);
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = ?")
+        .bind(&slug)
+        .fetch_optional(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO repeaters (slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, city, \
+           province_state, country, latitude, longitude, sponsor, notes, retired_as_of, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0) \
+         ON CONFLICT(slug) DO UPDATE SET callsign = excluded.callsign, \
+           output_freq_hz = excluded.output_freq_hz, offset_hz = excluded.offset_hz, \
+           tone_hz = excluded.tone_hz, mode = excluded.mode, city = excluded.city, \
+           province_state = excluded.province_state, country = excluded.country, \
+           latitude = excluded.latitude, longitude = excluded.longitude, \
+           sponsor = excluded.sponsor, notes = excluded.notes, \
+           retired_as_of = excluded.retired_as_of, source = 'user', deleted = 0",
+    )
+    .bind(&slug).bind(input.callsign.trim()).bind(input.output_freq_hz).bind(input.offset_hz)
+    .bind(input.tone_hz).bind(if input.mode.trim().is_empty() { "FM" } else { input.mode.trim() })
+    .bind(&input.city).bind(&input.province_state).bind(&input.country)
+    .bind(input.latitude).bind(input.longitude).bind(&input.sponsor).bind(&input.notes)
+    .bind(&input.retired_as_of)
+    .execute(pool)
+    .await?;
+    Ok(existing.is_none())
+}
+
+async fn create_repeater(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<RepeaterInput>,
+) -> ApiResult<(StatusCode, Json<Repeater>)> {
+    validate_repeater(&input)?;
+    let slug = repeater_slug(&input);
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = ?")
+        .bind(&slug)
+        .fetch_optional(&pool)
+        .await?;
+    if existing.is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, format!("slug '{slug}' already exists (restore it if tombstoned)")));
+    }
+    upsert_repeater(&pool, &input).await?;
+    let home = get_home(&pool).await?;
+    Ok((StatusCode::CREATED, Json(decorate_repeater(get_repeater_row(&pool, &slug).await?, &home))))
+}
+
+async fn update_repeater(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+    Json(mut input): Json<RepeaterInput>,
+) -> ApiResult<Json<Repeater>> {
+    input.slug = Some(slug.clone());
+    validate_repeater(&input)?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = ?")
+        .bind(&slug)
+        .fetch_optional(&pool)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "repeater not found".into()));
+    }
+    upsert_repeater(&pool, &input).await?;
+    let home = get_home(&pool).await?;
+    Ok(Json(decorate_repeater(get_repeater_row(&pool, &slug).await?, &home)))
+}
+
+async fn delete_repeater(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let row = get_repeater_row(&pool, &slug).await?;
+    if row.deleted != 0 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let def = overlay::collection("repeaters").unwrap();
+    let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
+        sqlx::query("UPDATE repeaters SET deleted = 1, source = 'user' WHERE slug = ?")
+            .bind(&slug).execute(&pool).await?;
+    } else {
+        sqlx::query("DELETE FROM repeaters WHERE slug = ?")
+            .bind(&slug).execute(&pool).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn restore_repeater(
+    State(pool): State<SqlitePool>,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<Repeater>> {
+    let result = sqlx::query("UPDATE repeaters SET deleted = 0, source = 'user' WHERE slug = ?")
+        .bind(&slug).execute(&pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "repeater not found".into()));
+    }
+    let home = get_home(&pool).await?;
+    Ok(Json(decorate_repeater(get_repeater_row(&pool, &slug).await?, &home)))
+}
+
+// ---------- repeater import / export ----------
+
+#[derive(Debug, Deserialize)]
+struct ImportInput {
+    csv: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ImportResult {
+    format: String,
+    added: usize,
+    updated: usize,
+    skipped: usize,
+    errors: Vec<String>,
+}
+
+fn header_map(header: &[String]) -> std::collections::BTreeMap<String, usize> {
+    header
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.trim().to_lowercase(), i))
+        .collect()
+}
+
+fn cell<'a>(record: &'a [String], map: &std::collections::BTreeMap<String, usize>, names: &[&str]) -> &'a str {
+    for name in names {
+        if let Some(&i) = map.get(*name) {
+            if let Some(v) = record.get(i) {
+                return v.trim();
+            }
+        }
+    }
+    ""
+}
+
+fn parse_opt_f64(s: &str) -> Option<f64> {
+    let s = s.trim();
+    if s.is_empty() { None } else { s.parse().ok() }
+}
+
+/// Parse either Bandscope repeater CSV or CHIRP CSV (detected by
+/// header). Returns (format, inputs, skipped, errors).
+fn parse_repeater_csv(text: &str) -> (String, Vec<RepeaterInput>, usize, Vec<String>) {
+    let mut errors = Vec::new();
+    let records = match overlay::parse_csv_records(text) {
+        Ok(r) => r,
+        Err(e) => return ("unknown".into(), Vec::new(), 0, vec![e.to_string()]),
+    };
+    let mut iter = records.into_iter().filter(|r| !(r.len() == 1 && (r[0].trim().is_empty() || r[0].starts_with('#'))));
+    let Some(header) = iter.next() else {
+        return ("unknown".into(), Vec::new(), 0, vec!["empty CSV".into()]);
+    };
+    let map = header_map(&header);
+    let is_chirp = map.contains_key("frequency") && map.contains_key("duplex");
+    let format = if is_chirp { "chirp" } else { "bandscope" }.to_string();
+    let mut inputs = Vec::new();
+    let mut skipped = 0usize;
+    for (n, record) in iter.enumerate() {
+        let line = n + 2;
+        if record.iter().all(|c| c.trim().is_empty()) {
+            skipped += 1;
+            continue;
+        }
+        if cell(&record, &map, &["_deleted"]) == "1" {
+            skipped += 1;
+            continue;
+        }
+        let input = if is_chirp {
+            let freq_mhz = parse_opt_f64(cell(&record, &map, &["frequency"])).unwrap_or(0.0);
+            let duplex = cell(&record, &map, &["duplex"]);
+            let offset_mhz = parse_opt_f64(cell(&record, &map, &["offset"])).unwrap_or(0.0);
+            let offset_hz = match duplex {
+                "+" => offset_mhz * 1e6,
+                "-" => -offset_mhz * 1e6,
+                // CHIRP "split": Offset column holds the TX frequency.
+                "split" => (offset_mhz - freq_mhz) * 1e6,
+                _ => 0.0,
+            };
+            let tone_kind = cell(&record, &map, &["tone"]);
+            let tone_hz = if tone_kind.eq_ignore_ascii_case("tone") || tone_kind.eq_ignore_ascii_case("tsql") {
+                parse_opt_f64(cell(&record, &map, &["rtonefreq", "ctonefreq"])).filter(|t| *t > 0.0)
+            } else {
+                None
+            };
+            let mode = match cell(&record, &map, &["mode"]).to_uppercase().as_str() {
+                "DV" => "D-STAR".to_string(),
+                "DN" => "C4FM".to_string(),
+                "" => "FM".to_string(),
+                other => other.to_string(),
+            };
+            RepeaterInput {
+                slug: None,
+                callsign: cell(&record, &map, &["name"]).to_string(),
+                output_freq_hz: freq_mhz * 1e6,
+                offset_hz,
+                tone_hz,
+                mode,
+                city: String::new(),
+                province_state: String::new(),
+                country: String::new(),
+                latitude: parse_opt_f64(cell(&record, &map, &["latitude", "lat"])),
+                longitude: parse_opt_f64(cell(&record, &map, &["longitude", "lon", "long"])),
+                sponsor: String::new(),
+                notes: cell(&record, &map, &["comment"]).to_string(),
+                retired_as_of: None,
+            }
+        } else {
+            let output_freq_hz = parse_opt_f64(cell(&record, &map, &["output_freq_hz"]))
+                .or_else(|| parse_opt_f64(cell(&record, &map, &["output_mhz", "frequency_mhz", "frequency"])).map(|mhz| mhz * 1e6))
+                .unwrap_or(0.0);
+            let offset_hz = parse_opt_f64(cell(&record, &map, &["offset_hz"]))
+                .or_else(|| parse_opt_f64(cell(&record, &map, &["offset_mhz"])).map(|mhz| mhz * 1e6))
+                .unwrap_or(0.0);
+            RepeaterInput {
+                slug: {
+                    let s = cell(&record, &map, &["slug"]);
+                    if s.is_empty() { None } else { Some(s.to_string()) }
+                },
+                callsign: cell(&record, &map, &["callsign", "call", "name"]).to_string(),
+                output_freq_hz,
+                offset_hz,
+                tone_hz: parse_opt_f64(cell(&record, &map, &["tone_hz", "tone", "pl", "ctcss"])).filter(|t| *t > 0.0),
+                mode: {
+                    let m = cell(&record, &map, &["mode"]);
+                    if m.is_empty() { "FM".into() } else { m.to_string() }
+                },
+                city: cell(&record, &map, &["city", "location"]).to_string(),
+                province_state: cell(&record, &map, &["province_state", "province", "state"]).to_string(),
+                country: cell(&record, &map, &["country"]).to_string(),
+                latitude: parse_opt_f64(cell(&record, &map, &["latitude", "lat"])),
+                longitude: parse_opt_f64(cell(&record, &map, &["longitude", "lon", "long"])),
+                sponsor: cell(&record, &map, &["sponsor"]).to_string(),
+                notes: cell(&record, &map, &["notes", "comment"]).to_string(),
+                retired_as_of: {
+                    let s = cell(&record, &map, &["retired_as_of"]);
+                    if s.is_empty() { None } else { Some(s.to_string()) }
+                },
+            }
+        };
+        match validate_repeater(&input) {
+            Ok(()) => inputs.push(input),
+            Err(e) => {
+                skipped += 1;
+                if errors.len() < 20 {
+                    errors.push(format!("row {line}: {}", e.1));
+                }
+            }
+        }
+    }
+    (format, inputs, skipped, errors)
+}
+
+async fn import_repeaters(
+    State(pool): State<SqlitePool>,
+    Json(input): Json<ImportInput>,
+) -> ApiResult<Json<ImportResult>> {
+    let (format, inputs, mut skipped, errors) = parse_repeater_csv(&input.csv);
+    let (mut added, mut updated) = (0usize, 0usize);
+    for repeater in &inputs {
+        match upsert_repeater(&pool, repeater).await {
+            Ok(true) => added += 1,
+            Ok(false) => updated += 1,
+            Err(_) => skipped += 1,
+        }
+    }
+    Ok(Json(ImportResult { format, added, updated, skipped, errors }))
+}
+
+const CHIRP_HEADER: &str = "Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,RxDtcsCode,CrossMode,Mode,TStep,Skip,Power,Comment,URCALL,RPT1CALL,RPT2CALL,DVCODE";
+
+fn chirp_mode(mode: &str) -> String {
+    match mode.trim().to_uppercase().as_str() {
+        "D-STAR" | "DSTAR" => "DV".into(),
+        "C4FM" | "FUSION" | "YSF" => "DN".into(),
+        "NFM" => "NFM".into(),
+        "AM" => "AM".into(),
+        _ => "FM".into(),
+    }
+}
+
+fn repeaters_to_chirp(rows: &[RepeaterRow]) -> String {
+    let mut out = String::from(CHIRP_HEADER);
+    out.push('\n');
+    for (i, r) in rows.iter().enumerate() {
+        let duplex = if r.offset_hz > 0.0 { "+" } else if r.offset_hz < 0.0 { "-" } else { "" };
+        let (tone_kind, tone) = match r.tone_hz {
+            Some(t) => ("Tone", t),
+            None => ("", 88.5),
+        };
+        let comment = [r.city.clone(), r.province_state.clone(), r.notes.clone()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!(
+            "{},{},{:.6},{},{:.6},{},{:.1},{:.1},023,NN,023,Tone->Tone,{},5.00,,5.0W,{},,,,\n",
+            i,
+            csv_field(&r.callsign),
+            r.output_freq_hz / 1e6,
+            duplex,
+            r.offset_hz.abs() / 1e6,
+            tone_kind,
+            tone,
+            tone,
+            chirp_mode(&r.mode),
+            csv_field(&comment),
+        ));
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
+struct RepeaterExportQuery {
+    format: Option<String>,
+    slugs: Option<String>,
+}
+
+async fn export_repeaters(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<RepeaterExportQuery>,
+) -> ApiResult<Response> {
+    let format = query.format.as_deref().unwrap_or("chirp");
+    let wanted: Vec<String> = query
+        .slugs
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let rows = sqlx::query_as::<_, RepeaterRow>(&format!(
+        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE deleted = 0 ORDER BY output_freq_hz, callsign"
+    ))
+    .fetch_all(&pool)
+    .await?;
+    let rows: Vec<RepeaterRow> = if wanted.is_empty() {
+        rows
+    } else {
+        // Preserve the caller's (filtered/sorted) order.
+        wanted
+            .iter()
+            .filter_map(|slug| rows.iter().find(|r| &r.slug == slug).cloned())
+            .collect()
+    };
+    let (filename, body) = match format {
+        "chirp" => ("bandscope-repeaters-chirp.csv", repeaters_to_chirp(&rows)),
+        "csv" | "bandscope" => {
+            let def = overlay::collection("repeaters").unwrap();
+            let db_rows = internal(overlay::read_db_rows(&pool, def).await)?;
+            let slug_set: std::collections::BTreeSet<&str> =
+                rows.iter().map(|r| r.slug.as_str()).collect();
+            let selected: Vec<overlay::Row> = db_rows
+                .into_iter()
+                .filter(|r| slug_set.contains(r.get("slug").map(|s| s.as_str()).unwrap_or("")))
+                .collect();
+            ("bandscope-repeaters.csv", overlay::write_csv(def, &selected, false))
+        }
+        other => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("unknown format '{other}' (chirp|csv)"),
+            ));
+        }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+// ---------- fetch repeaters (RepeaterBook, user's own token) ----------
+
+fn rb_field<'a>(obj: &'a serde_json::Map<String, serde_json::Value>, names: &[&str]) -> &'a str {
+    for name in names {
+        for (k, v) in obj {
+            if k.eq_ignore_ascii_case(name) {
+                if let Some(s) = v.as_str() {
+                    return s.trim();
+                }
+            }
+        }
+    }
+    ""
+}
+
+fn rb_yes(obj: &serde_json::Map<String, serde_json::Value>, names: &[&str]) -> bool {
+    matches!(
+        rb_field(obj, names).to_lowercase().as_str(),
+        "yes" | "true" | "1" | "y"
+    )
+}
+
+/// Parse a RepeaterBook Export API response. Tolerant about field
+/// naming; rows that fail validation are skipped and counted.
+fn parse_repeaterbook_json(
+    text: &str,
+    country: &str,
+    province_state: &str,
+) -> anyhow::Result<(Vec<RepeaterInput>, usize)> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let results = value
+        .get("results")
+        .and_then(|r| r.as_array())
+        .or_else(|| value.as_array())
+        .ok_or_else(|| anyhow::anyhow!("unexpected RepeaterBook response (no results array)"))?;
+    let mut inputs = Vec::new();
+    let mut skipped = 0usize;
+    for item in results {
+        let Some(obj) = item.as_object() else {
+            skipped += 1;
+            continue;
+        };
+        let output_mhz = parse_opt_f64(rb_field(obj, &["Frequency", "frequency"])).unwrap_or(0.0);
+        let input_mhz = parse_opt_f64(rb_field(obj, &["Input Freq", "input_freq", "Input"]));
+        let mut modes: Vec<&str> = Vec::new();
+        if rb_yes(obj, &["FM Analog", "fm_analog"]) { modes.push("FM"); }
+        if rb_yes(obj, &["DMR"]) { modes.push("DMR"); }
+        if rb_yes(obj, &["D-Star", "DStar", "dstar"]) { modes.push("D-STAR"); }
+        if rb_yes(obj, &["Yaesu System Fusion", "Fusion", "C4FM"]) { modes.push("C4FM"); }
+        if rb_yes(obj, &["NXDN"]) { modes.push("NXDN"); }
+        if modes.is_empty() { modes.push("FM"); }
+        let mut notes = Vec::new();
+        let status = rb_field(obj, &["Operational Status", "status"]);
+        if !status.is_empty() && !status.eq_ignore_ascii_case("on-air") {
+            notes.push(format!("status: {status}"));
+        }
+        let use_ = rb_field(obj, &["Use", "use"]);
+        if !use_.is_empty() {
+            notes.push(format!("use: {use_}"));
+        }
+        let county = rb_field(obj, &["County", "county"]);
+        if !county.is_empty() {
+            notes.push(county.to_string());
+        }
+        let lat = parse_opt_f64(rb_field(obj, &["Lat", "Latitude", "lat"]));
+        let lon = parse_opt_f64(rb_field(obj, &["Long", "Longitude", "lon", "lng"]));
+        let (latitude, longitude) = match (lat, lon) {
+            (Some(a), Some(o)) if a != 0.0 || o != 0.0 => (Some(a), Some(o)),
+            _ => (None, None),
+        };
+        let input = RepeaterInput {
+            slug: None,
+            callsign: rb_field(obj, &["Call", "callsign", "Callsign"]).to_string(),
+            output_freq_hz: output_mhz * 1e6,
+            offset_hz: input_mhz.map(|i| (i - output_mhz) * 1e6).unwrap_or(0.0),
+            tone_hz: parse_opt_f64(rb_field(obj, &["PL", "Tone", "CTCSS"]))
+                .filter(|t| *t > 0.0),
+            mode: modes.join("/"),
+            city: rb_field(obj, &["Location", "city", "City"]).to_string(),
+            province_state: {
+                let s = rb_field(obj, &["State", "Province", "province_state"]);
+                if s.is_empty() { province_state.to_string() } else { s.to_string() }
+            },
+            country: country.to_string(),
+            latitude,
+            longitude,
+            sponsor: rb_field(obj, &["Sponsor", "sponsor"]).to_string(),
+            notes: notes.join("; "),
+            retired_as_of: None,
+        };
+        if validate_repeater(&input).is_ok() {
+            inputs.push(input);
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok((inputs, skipped))
+}
+
+fn repeater_input_to_row(input: &RepeaterInput) -> overlay::Row {
+    let num = |v: f64| overlay::format_num(v);
+    let opt = |v: Option<f64>| v.map(num).unwrap_or_default();
+    std::collections::BTreeMap::from([
+        ("slug".into(), repeater_slug(input)),
+        ("callsign".into(), input.callsign.trim().to_string()),
+        ("output_freq_hz".into(), num(input.output_freq_hz)),
+        ("offset_hz".into(), num(input.offset_hz)),
+        ("tone_hz".into(), opt(input.tone_hz)),
+        ("mode".into(), input.mode.clone()),
+        ("city".into(), input.city.clone()),
+        ("province_state".into(), input.province_state.clone()),
+        ("country".into(), input.country.clone()),
+        ("latitude".into(), opt(input.latitude)),
+        ("longitude".into(), opt(input.longitude)),
+        ("sponsor".into(), input.sponsor.clone()),
+        ("notes".into(), input.notes.clone()),
+        ("retired_as_of".into(), input.retired_as_of.clone().unwrap_or_default()),
+        ("_source".into(), "user".into()),
+        ("_deleted".into(), "0".into()),
+    ])
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+async fn fetch_repeaters_cli(pool: &SqlitePool, args: &[String]) -> anyhow::Result<i32> {
+    let flag = |name: &str| {
+        args.iter()
+            .find_map(|a| a.strip_prefix(&format!("--{name}=")))
+            .map(|s| s.to_string())
+    };
+    let country = flag("country").unwrap_or_else(|| "Canada".into());
+    let province_state = flag("state").or_else(|| flag("province")).unwrap_or_default();
+    let token = std::env::var("REPEATERBOOK_TOKEN").unwrap_or_default();
+    if token.trim().is_empty() {
+        println!("fetch repeaters needs your own RepeaterBook API token.");
+        println!("RepeaterBook data may not be bundled or redistributed, so Bandscope");
+        println!("fetches with your token into your gitignored overlay file only.");
+        println!();
+        println!("  1. Create a free account at https://www.repeaterbook.com");
+        println!("  2. Request API access: https://www.repeaterbook.com/api/token_request.php");
+        println!("  3. Generate a token for an approved application, then:");
+        println!("       REPEATERBOOK_TOKEN=<token> bandscope fetch repeaters --country=Canada --state=Ontario");
+        return Ok(2);
+    }
+    let mut url = format!(
+        "https://www.repeaterbook.com/api/export.php?country={}",
+        percent_encode(&country)
+    );
+    if !province_state.is_empty() {
+        url.push_str(&format!("&state={}", percent_encode(&province_state)));
+    }
+    let client = reqwest::Client::new();
+    let response = client
+        .get(&url)
+        .header("X-RB-App-Token", token.trim())
+        .header(reqwest::header::USER_AGENT, "bandscope (personal repeater reference)")
+        .send()
+        .await?;
+    let status = response.status();
+    let text = response.text().await?;
+    if !status.is_success() {
+        anyhow::bail!(
+            "RepeaterBook export failed: HTTP {status}: {}",
+            text.chars().take(300).collect::<String>()
+        );
+    }
+    let (inputs, skipped) = parse_repeaterbook_json(&text, &country, &province_state)?;
+    let (mut added, mut updated) = (0usize, 0usize);
+    for input in &inputs {
+        match upsert_repeater(pool, input).await {
+            Ok(true) => added += 1,
+            Ok(false) => updated += 1,
+            Err(e) => anyhow::bail!("storing fetched repeater: {}", e.1),
+        }
+    }
+    // Persist into the overlay file (merged with what's already
+    // there; fetched rows win, tombstones for other slugs survive).
+    let def = overlay::collection("repeaters").unwrap();
+    let dir = overlay::data_dir();
+    let mut by_slug: std::collections::BTreeMap<String, overlay::Row> =
+        overlay::read_overlay_rows(&dir, def)?
+            .into_iter()
+            .map(|r| (r.get("slug").cloned().unwrap_or_default(), r))
+            .collect();
+    for input in &inputs {
+        let row = repeater_input_to_row(input);
+        by_slug.insert(row["slug"].clone(), row);
+    }
+    let rows: Vec<overlay::Row> = by_slug.into_values().collect();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(overlay::overlay_file(def));
+    std::fs::write(&path, overlay::write_csv(def, &rows, true))?;
+    println!(
+        "fetched {} repeaters for {}{}: {} added, {} updated, {} skipped",
+        inputs.len(),
+        country,
+        if province_state.is_empty() { String::new() } else { format!(" / {province_state}") },
+        added,
+        updated,
+        skipped
+    );
+    println!("database updated; overlay written to {} ({} rows, gitignored)", path.display(), rows.len());
+    Ok(0)
+}
+
 // ---------- settings ----------
 
 fn selected_collections(
@@ -906,6 +1784,12 @@ async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
             .ok_or_else(|| anyhow::anyhow!("unknown collection '{name}'"))?],
         None => overlay::COLLECTIONS.iter().collect(),
     };
+    if args[0] == "fetch" {
+        if args.get(1).map(|s| s.as_str()) != Some("repeaters") {
+            anyhow::bail!("usage: bandscope fetch repeaters [--country=Canada] [--state=Ontario]");
+        }
+        return fetch_repeaters_cli(&pool, &args[2..]).await;
+    }
     match args[0].as_str() {
         "seed" => {
             // Explicit reload: seed + overlay files into the DB.
@@ -928,12 +1812,20 @@ async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
             let mode = if args.iter().any(|a| a == "--seed") { "seed" } else { "overlay" };
             for def in defs {
                 let r = overlay::export(&pool, &dir, def, mode).await?;
-                println!("{}: wrote {} rows to {}", r.collection, r.rows_written, r.path);
+                if r.skipped {
+                    println!("{}: skipped (user-layer only; never written to the seed file)", r.collection);
+                } else {
+                    println!("{}: wrote {} rows to {}", r.collection, r.rows_written, r.path);
+                }
             }
             Ok(0)
         }
         "apply-overlay" => {
             for def in defs {
+                if def.name == "repeaters" && only.is_none() {
+                    println!("repeaters: skipped (user-layer only; cannot flatten into seed)");
+                    continue;
+                }
                 let r = overlay::apply_overlay(&pool, &dir, def).await?;
                 println!(
                     "{}: flattened overlay into {} ({} rows); overlay file removed",
@@ -944,6 +1836,7 @@ async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
         }
         "help" | "--help" | "-h" => {
             println!("usage: bandscope [seed|check|export [--overlay|--seed]|apply-overlay] [--only=<collection>]");
+            println!("       bandscope fetch repeaters [--country=Canada] [--state=Ontario]   (needs REPEATERBOOK_TOKEN)");
             println!("       bandscope            serve the API");
             Ok(0)
         }
@@ -986,6 +1879,18 @@ async fn main() -> anyhow::Result<()> {
             put(update_notable).delete(delete_notable),
         )
         .route("/api/notable/{slug}/restore", post(restore_notable))
+        .route("/api/repeaters", get(list_repeaters).post(create_repeater))
+        .route("/api/repeaters/import", post(import_repeaters))
+        .route("/api/repeaters/export.csv", get(export_repeaters))
+        .route(
+            "/api/repeaters/{slug}",
+            put(update_repeater).delete(delete_repeater),
+        )
+        .route("/api/repeaters/{slug}/restore", post(restore_repeater))
+        .route(
+            "/api/settings/home",
+            get(home_location).put(set_home_location).delete(clear_home_location),
+        )
         .route("/api/settings/collections", get(settings_collections))
         .route("/api/settings/reload", post(settings_reload))
         .route("/api/settings/reset", post(settings_reset))
@@ -1243,6 +2148,122 @@ mod tests {
         assert_eq!(chu.len(), 3);
         assert!(chu.iter().all(|r| r["retired_as_of"] == "2026-06-22"));
         assert_eq!(rows.iter().filter(|r| !r["retired_as_of"].is_empty()).count(), 3);
+    }
+
+
+    #[test]
+    fn haversine_bearing_and_grid() {
+        // Ottawa -> Toronto: ~352 km, bearing roughly WSW.
+        let d = haversine_km(45.4215, -75.6972, 43.6532, -79.3832);
+        assert!((345.0..360.0).contains(&d), "{d}");
+        let b = bearing_deg(45.4215, -75.6972, 43.6532, -79.3832);
+        assert!((235.0..255.0).contains(&b), "{b}");
+        assert_eq!(haversine_km(45.0, -75.0, 45.0, -75.0), 0.0);
+        // Grid centre round-trips back to the same locator.
+        let (lat, lon) = grid_to_latlon("FN25ch").unwrap();
+        assert_eq!(maidenhead(lat, lon), "FN25ch");
+        let (lat, lon) = grid_to_latlon("fn25").unwrap();
+        assert!(maidenhead(lat, lon).starts_with("FN25"));
+        assert!(grid_to_latlon("ZZ99zz").is_none());
+        assert!(grid_to_latlon("FN25chx").is_none());
+        assert!(grid_to_latlon("FN2").is_none());
+    }
+
+    fn repeater_row() -> RepeaterRow {
+        RepeaterRow {
+            id: 1,
+            slug: "ve3ttt-146940000".into(),
+            callsign: "VE3TTT".into(),
+            output_freq_hz: 146_940_000.0,
+            offset_hz: -600_000.0,
+            tone_hz: Some(114.8),
+            mode: "FM".into(),
+            city: "London".into(),
+            province_state: "Ontario".into(),
+            country: "Canada".into(),
+            latitude: Some(42.984),
+            longitude: Some(-81.244),
+            sponsor: "SORT".into(),
+            notes: "open".into(),
+            retired_as_of: None,
+            source: "user".into(),
+            locked: 0,
+            deleted: 0,
+        }
+    }
+
+    #[test]
+    fn chirp_export_import_round_trip() {
+        let chirp = repeaters_to_chirp(&[repeater_row()]);
+        assert!(chirp.starts_with("Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq"));
+        assert!(chirp.contains("0,VE3TTT,146.940000,-,0.600000,Tone,114.8,114.8"));
+        let (format, inputs, skipped, errors) = parse_repeater_csv(&chirp);
+        assert_eq!(format, "chirp");
+        assert_eq!(skipped, 0, "{errors:?}");
+        assert_eq!(inputs.len(), 1);
+        let r = &inputs[0];
+        assert_eq!(r.callsign, "VE3TTT");
+        assert!((r.output_freq_hz - 146_940_000.0).abs() < 1.0);
+        assert!((r.offset_hz + 600_000.0).abs() < 1.0);
+        assert_eq!(r.tone_hz, Some(114.8));
+        // Split duplex: Offset column is the TX frequency.
+        let split = format!(
+            "{CHIRP_HEADER}\n0,VE3XYZ,146.940000,split,146.340000,Tone,100.0,100.0,023,NN,023,Tone->Tone,FM,5.00,,5.0W,,,,,\n"
+        );
+        let (_, inputs, _, _) = parse_repeater_csv(&split);
+        assert!((inputs[0].offset_hz + 600_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn bandscope_csv_import_and_validation() {
+        let csv = "slug,callsign,output_freq_hz,offset_hz,tone_hz,mode,city,province_state,country,latitude,longitude,sponsor,notes,retired_as_of\n\
+                   ,VE3TTT,146940000,-600000,114.8,FM,London,Ontario,Canada,42.984,-81.244,SORT,open,\n\
+                   bad,,146940000,0,,FM,,,,,,,,\n";
+        let (format, inputs, skipped, errors) = parse_repeater_csv(csv);
+        assert_eq!(format, "bandscope");
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(skipped, 1);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(repeater_slug(&inputs[0]), "ve3ttt-146940000");
+        let mut bad = inputs[0].clone();
+        bad.tone_hz = Some(999.0);
+        assert!(validate_repeater(&bad).is_err());
+        bad.tone_hz = None;
+        bad.latitude = Some(45.0);
+        bad.longitude = None;
+        assert!(validate_repeater(&bad).is_err());
+    }
+
+    #[test]
+    fn repeaterbook_fixture_parse() {
+        // Shape follows the RepeaterBook Export API results array.
+        let fixture = r#"{"count":2,"results":[
+          {"Call":"VE3TTT","Frequency":"146.94000","Input Freq":"146.34000","PL":"114.8",
+           "Location":"London","County":"Middlesex","Use":"OPEN","Operational Status":"On-air",
+           "FM Analog":"Yes","DMR":"No","D-Star":"No","Yaesu System Fusion":"No",
+           "Lat":"42.98422","Long":"-81.24421"},
+          {"Call":"","Frequency":"0","Input Freq":"","PL":"","Location":"","FM Analog":"Yes"}
+        ]}"#;
+        let (inputs, skipped) = parse_repeaterbook_json(fixture, "Canada", "Ontario").unwrap();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(skipped, 1);
+        let r = &inputs[0];
+        assert_eq!(r.callsign, "VE3TTT");
+        assert!((r.output_freq_hz - 146_940_000.0).abs() < 1.0);
+        assert!((r.offset_hz + 600_000.0).abs() < 1.0);
+        assert_eq!(r.tone_hz, Some(114.8));
+        assert_eq!(r.mode, "FM");
+        assert_eq!(r.city, "London");
+        assert_eq!(r.province_state, "Ontario");
+        assert_eq!(r.country, "Canada");
+        assert_eq!(r.latitude, Some(42.98422));
+    }
+
+    #[test]
+    fn repeaters_seed_is_header_only() {
+        let def = overlay::collection("repeaters").unwrap();
+        let rows = overlay::parse_csv(def.embedded, def).unwrap();
+        assert!(rows.is_empty(), "repeater seed must ship empty (user-layer only)");
     }
 
     #[test]

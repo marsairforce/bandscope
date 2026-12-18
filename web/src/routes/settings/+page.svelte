@@ -2,25 +2,41 @@
 	import { onMount } from 'svelte';
 	import {
 		NOTABLE_CATEGORIES,
+		clearHome,
 		createNotable,
+		createRepeater,
 		deleteNotable,
+		deleteRepeater,
 		fetchCollections,
+		fetchHome,
 		fetchNotable,
+		fetchRepeaters,
 		notableCategoryLabel,
 		restoreNotable,
+		restoreRepeater,
+		setHome,
 		settingsExport,
 		settingsReload,
 		settingsReset,
 		updateNotable,
+		updateRepeater,
 		type CollectionDiff,
 		type CollectionStatus,
+		type HomeLocation,
 		type NotableCategory,
 		type NotableFrequency,
-		type NotableInput
+		type NotableInput,
+		type Repeater,
+		type RepeaterInput
 	} from '../../lib/api';
 
 	let collections = $state<CollectionStatus[]>([]);
 	let notable = $state<NotableFrequency[]>([]);
+	let repeaters = $state<Repeater[]>([]);
+	let home = $state<HomeLocation | null>(null);
+	let homeForm = $state({ label: '', latitude: null as number | null, longitude: null as number | null, grid: '' });
+	let editingRepeater = $state<string | null>(null);
+	let repeaterForm = $state<RepeaterInput>(blankRepeaterForm());
 	let error = $state('');
 	let notice = $state('');
 	let busy = $state(false);
@@ -46,8 +62,81 @@
 		};
 	}
 
+	function blankRepeaterForm(): RepeaterInput {
+		return {
+			slug: '',
+			callsign: '',
+			output_freq_hz: 0,
+			offset_hz: 0,
+			tone_hz: null,
+			mode: 'FM',
+			city: '',
+			province_state: '',
+			country: '',
+			latitude: null,
+			longitude: null,
+			sponsor: '',
+			notes: '',
+			retired_as_of: null
+		};
+	}
+
 	async function refresh() {
-		[collections, notable] = await Promise.all([fetchCollections(), fetchNotable(true)]);
+		[collections, notable, repeaters, home] = await Promise.all([
+			fetchCollections(),
+			fetchNotable(true),
+			fetchRepeaters(true),
+			fetchHome()
+		]);
+		if (home) {
+			homeForm = { label: home.label, latitude: home.latitude, longitude: home.longitude, grid: home.grid };
+		}
+	}
+
+	async function saveHome() {
+		await run(async () => {
+			const saved = await setHome({
+				label: homeForm.label,
+				latitude: homeForm.latitude,
+				longitude: homeForm.longitude,
+				grid: homeForm.grid.trim() ? homeForm.grid.trim() : null
+			});
+			return `Home set to ${saved.label || saved.grid} (${saved.latitude.toFixed(4)}, ${saved.longitude.toFixed(4)}, grid ${saved.grid}). Stored only in the local database.`;
+		});
+	}
+
+	function startEditRepeater(r: Repeater) {
+		editingRepeater = r.slug;
+		repeaterForm = {
+			slug: r.slug,
+			callsign: r.callsign,
+			output_freq_hz: r.output_freq_hz,
+			offset_hz: r.offset_hz,
+			tone_hz: r.tone_hz,
+			mode: r.mode,
+			city: r.city,
+			province_state: r.province_state,
+			country: r.country,
+			latitude: r.latitude,
+			longitude: r.longitude,
+			sponsor: r.sponsor,
+			notes: r.notes,
+			retired_as_of: r.retired_as_of
+		};
+	}
+
+	async function saveRepeater() {
+		if (!repeaterForm.retired_as_of) repeaterForm.retired_as_of = null;
+		await run(async () => {
+			if (editingRepeater === 'new') {
+				const created = await createRepeater(repeaterForm);
+				editingRepeater = null;
+				return `Added repeater ${created.callsign}. Export the overlay to persist it to a file.`;
+			}
+			const updated = await updateRepeater(editingRepeater!, repeaterForm);
+			editingRepeater = null;
+			return `Saved repeater ${updated.callsign}.`;
+		});
 	}
 
 	onMount(async () => {
@@ -153,7 +242,9 @@
 		await run(async () => {
 			const r = await settingsExport(collection, mode);
 			const res = r.results[0];
-			return `Wrote ${res.rows_written} rows to ${res.path}.`;
+			return res.skipped
+				? `${collection} is user-layer only and is never written to the seed file; export the overlay instead.`
+				: `Wrote ${res.rows_written} rows to ${res.path}.`;
 		});
 	}
 </script>
@@ -167,6 +258,49 @@
 
 {#if error}<p class="error">{error}</p>{/if}
 {#if notice}<p class="notice">{notice}</p>{/if}
+
+<section class="panel">
+	<h2>Home location</h2>
+	<p class="muted small">
+		Where "local" is: distance, bearing, nearest-first sorting and the radius filter on the
+		Repeaters page compute from here. Stored only in the local database — never in seed or
+		overlay files. Give latitude/longitude, or a Maidenhead grid (its centre is used).
+	</p>
+	<form
+		class="edit-form"
+		onsubmit={(e) => {
+			e.preventDefault();
+			saveHome();
+		}}
+	>
+		<label>Label <input bind:value={homeForm.label} placeholder="Home" /></label>
+		<label>
+			Latitude
+			<input type="number" step="any" min="-90" max="90" bind:value={homeForm.latitude} placeholder="45.4215" />
+		</label>
+		<label>
+			Longitude
+			<input type="number" step="any" min="-180" max="180" bind:value={homeForm.longitude} placeholder="-75.6972" />
+		</label>
+		<label>Maidenhead grid <input bind:value={homeForm.grid} placeholder="FN25ch" /></label>
+		<div class="wide">
+			<button class="primary" disabled={busy} type="submit">Save home</button>
+			{#if home}
+				<button
+					disabled={busy}
+					type="button"
+					onclick={() =>
+						run(async () => {
+							await clearHome();
+							homeForm = { label: '', latitude: null, longitude: null, grid: '' };
+							return 'Home location cleared.';
+						})}>Clear</button
+				>
+				<span class="muted small">Current: {home.label || home.grid} — {home.latitude.toFixed(4)}, {home.longitude.toFixed(4)} ({home.grid})</span>
+			{/if}
+		</div>
+	</form>
+</section>
 
 <section class="panel">
 	<h2>Collections</h2>
@@ -329,6 +463,117 @@
 			{/each}
 		</tbody>
 	</table>
+</section>
+
+<section class="panel">
+	<div class="head">
+		<h2>Repeaters</h2>
+		<button
+			class="primary"
+			disabled={busy}
+			onclick={() => {
+				editingRepeater = 'new';
+				repeaterForm = blankRepeaterForm();
+			}}>Add repeater</button
+		>
+	</div>
+	<p class="muted small">
+		User-layer only: the seed file ships empty because repeater directory data may not be
+		bundled or redistributed. Import CSV/CHIRP on the <a href="/repeaters">Repeaters page</a>,
+		or fetch with your own token:
+		<span class="mono">REPEATERBOOK_TOKEN=… bandscope fetch repeaters --country=Canada --state=Ontario</span>
+	</p>
+
+	{#if editingRepeater}
+		<form
+			class="edit-form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				saveRepeater();
+			}}
+		>
+			<label>Callsign <input bind:value={repeaterForm.callsign} required placeholder="VE3TTT" /></label>
+			<label>
+				Slug
+				<input bind:value={repeaterForm.slug} disabled={editingRepeater !== 'new'} placeholder="auto from callsign" />
+			</label>
+			<label>Output frequency (Hz) <input type="number" step="any" bind:value={repeaterForm.output_freq_hz} required placeholder="146940000" /></label>
+			<label>Offset (Hz, signed) <input type="number" step="any" bind:value={repeaterForm.offset_hz} placeholder="-600000" /></label>
+			<label>CTCSS tone (Hz, optional) <input type="number" step="any" bind:value={repeaterForm.tone_hz} placeholder="114.8" /></label>
+			<label>Mode <input bind:value={repeaterForm.mode} placeholder="FM, DMR, D-STAR, C4FM…" /></label>
+			<label>City <input bind:value={repeaterForm.city} /></label>
+			<label>Province / State <input bind:value={repeaterForm.province_state} /></label>
+			<label>Country <input bind:value={repeaterForm.country} /></label>
+			<label>Sponsor <input bind:value={repeaterForm.sponsor} /></label>
+			<label>
+				Latitude (optional, for distance)
+				<input type="number" step="any" min="-90" max="90" bind:value={repeaterForm.latitude} />
+			</label>
+			<label>
+				Longitude (optional)
+				<input type="number" step="any" min="-180" max="180" bind:value={repeaterForm.longitude} />
+			</label>
+			<label>
+				Retired as of (optional)
+				<input type="date" bind:value={repeaterForm.retired_as_of} />
+			</label>
+			<label class="wide">Notes <textarea bind:value={repeaterForm.notes} rows="2"></textarea></label>
+			<div class="wide">
+				<button class="primary" disabled={busy} type="submit">Save</button>
+				<button disabled={busy} type="button" onclick={() => (editingRepeater = null)}>Cancel</button>
+			</div>
+		</form>
+	{/if}
+
+	<table>
+		<thead>
+			<tr><th>Output</th><th>Callsign</th><th>Mode</th><th>City</th><th>Origin</th><th></th></tr>
+		</thead>
+		<tbody>
+			{#each repeaters as r (r.slug)}
+				<tr class:tombstoned={r.deleted !== 0}>
+					<td class="mono">{(r.output_freq_hz / 1e6).toFixed(4)} MHz</td>
+					<td>{r.callsign}{#if r.retired_as_of}<br /><span class="muted small">retired {r.retired_as_of}</span>{/if}</td>
+					<td>{r.mode}</td>
+					<td>{r.city}<br /><span class="muted small">{r.province_state}</span></td>
+					<td>
+						{#if r.deleted !== 0}
+							<span class="badge tomb">tombstoned</span>
+						{:else}
+							<span class="badge {r.source}">{r.source}</span>
+						{/if}
+					</td>
+					<td class="actions">
+						{#if r.deleted !== 0}
+							<button
+								disabled={busy}
+								onclick={() =>
+									run(async () => {
+										await restoreRepeater(r.slug);
+										return `Restored ${r.callsign}.`;
+									})}>Restore</button
+							>
+						{:else}
+							<button disabled={busy} onclick={() => startEditRepeater(r)}>Edit</button>
+							<button
+								class="danger"
+								disabled={busy}
+								onclick={() => {
+									if (confirm(`Delete repeater ${r.callsign}?`)) {
+										run(async () => {
+											await deleteRepeater(r.slug);
+											return `Deleted ${r.callsign}.`;
+										});
+									}
+								}}>Delete</button
+							>
+						{/if}
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+	{#if repeaters.length === 0}<p class="muted small">No repeaters yet — import or fetch some, or add one above.</p>{/if}
 </section>
 
 <style>
