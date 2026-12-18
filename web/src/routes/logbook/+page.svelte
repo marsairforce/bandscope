@@ -8,6 +8,7 @@
 		type LogEntry
 	} from '../../lib/api';
 	import { fmtDateTime, fmtFreq } from '../../lib/format';
+	import { fmtCoordinate, logPinUrl } from '../../lib/links';
 	import LogForm from '../../lib/LogForm.svelte';
 
 	let entries = $state<LogEntry[]>([]);
@@ -120,6 +121,7 @@
 						<th>Mode</th>
 						<th>RST</th>
 						<th>Receiver / Antenna</th>
+						<th>Location</th>
 						<th>Notes</th>
 						<th></th>
 					</tr>
@@ -133,6 +135,13 @@
 							<td>{e.mode}</td>
 							<td class="mono">{e.rst}</td>
 							<td class="muted">{[e.receiver, e.antenna].filter(Boolean).join(' · ')}</td>
+							<td class="nowrap">
+								{#if e.latitude !== null && e.longitude !== null}
+									<a href={logPinUrl(e.id)} title="Show this pin on the map">
+										⌖ {fmtCoordinate(e.latitude, e.longitude)}
+									</a>
+								{/if}
+							</td>
 							<td>{e.notes}</td>
 							<td class="nowrap actions">
 								<button

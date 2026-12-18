@@ -90,3 +90,27 @@ export function regionBadge(region: string): string {
 	const n = regionNumber(region);
 	return n === 0 ? 'Global' : `Region ${n}`;
 }
+
+/** Map pin deep links: /regions?notable=<slug>, ?log=<id>, or a bare
+ * coordinate ?pin=<lat>,<lon>&label=<text>. The map highlights the pin
+ * and opens its card; the target layer is forced visible. */
+export function notablePinUrl(slug: string): string {
+	return `/regions?notable=${encodeURIComponent(slug)}`;
+}
+
+export function logPinUrl(id: number): string {
+	return `/regions?log=${id}`;
+}
+
+export function coordinatePinUrl(latitude: number, longitude: number, label?: string): string {
+	const qs = new URLSearchParams({ pin: `${latitude},${longitude}` });
+	if (label) qs.set('label', label);
+	return `/regions?${qs}`;
+}
+
+/** "45.295° N, 75.758° W" */
+export function fmtCoordinate(latitude: number, longitude: number): string {
+	const lat = `${Math.abs(latitude).toFixed(3)}° ${latitude >= 0 ? 'N' : 'S'}`;
+	const lon = `${Math.abs(longitude).toFixed(3)}° ${longitude >= 0 ? 'E' : 'W'}`;
+	return `${lat}, ${lon}`;
+}

@@ -1,10 +1,22 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { fetchReferences, type ExternalReference } from '../../lib/api';
+	import {
+		fetchLog,
+		fetchNotable,
+		fetchReferences,
+		type ExternalReference,
+		type LogEntry,
+		type NotableFrequency
+	} from '../../lib/api';
+	import { explorerUrl, tuneUrl } from '../../lib/deeplink';
+	import { fmtDateTime, fmtFreq } from '../../lib/format';
+	import { fmtCoordinate, modeChips, modeUrl } from '../../lib/links';
 	import { LAND_PATH } from '../../lib/world';
 
-	// Land outline: bundled Natural Earth 110m (see lib/world.ts).
+	// Land outline: bundled Natural Earth 110m (see lib/world.ts),
+	// equirectangular 1000x500: x = (lon+180)/360*1000,
+	// y = (90-lat)/180*500. Pins use the same projection.
 	// Approximate ITU region overlays (lon/lat polygons, clipped to land).
 	const REGION_SHAPES: Record<number, [number, number][][]> = {
 		1: [
@@ -48,9 +60,29 @@
 		}
 	];
 
+	interface MapPin {
+		key: string;
+		kind: 'notable' | 'log' | 'adhoc';
+		label: string;
+		latitude: number;
+		longitude: number;
+		search: string;
+		notable?: NotableFrequency;
+		entry?: LogEntry;
+	}
+
+	const PIN_COLORS = { notable: '#fbbf24', log: '#f472b6', adhoc: '#e2e8f0' };
+
 	let selected = $state(2);
 	let references = $state<ExternalReference[]>([]);
+	let notable = $state<NotableFrequency[]>([]);
+	let entries = $state<LogEntry[]>([]);
 	let error = $state('');
+	let showNotable = $state(true);
+	let showLog = $state(true);
+	let pinSearch = $state('');
+	let selectedPinKey = $state<string | null>(null);
+	let adhocPin = $state<MapPin | null>(null);
 
 	function x(lon: number): number {
 		return ((lon + 180) / 360) * 1000;
@@ -69,13 +101,116 @@
 		history.replaceState(null, '', url);
 	}
 
+	const allPins = $derived<MapPin[]>([
+		...notable
+			.filter((n) => n.latitude !== null && n.longitude !== null)
+			.map((n) => ({
+				key: `notable:${n.slug}`,
+				kind: 'notable' as const,
+				label: n.name,
+				latitude: n.latitude as number,
+				longitude: n.longitude as number,
+				search: `${n.name} ${n.location} ${n.mode} ${fmtFreq(n.freq_hz)} ${n.freq_hz}`.toLowerCase(),
+				notable: n
+			})),
+		...entries
+			.filter((e) => e.latitude !== null && e.longitude !== null)
+			.map((e) => ({
+				key: `log:${e.id}`,
+				kind: 'log' as const,
+				label: e.station || fmtFreq(e.freq_hz),
+				latitude: e.latitude as number,
+				longitude: e.longitude as number,
+				search: `${e.station} ${e.mode} ${fmtFreq(e.freq_hz)} ${e.freq_hz} ${e.notes}`.toLowerCase(),
+				entry: e
+			})),
+		...(adhocPin ? [adhocPin] : [])
+	]);
+
+	const notablePinCount = $derived(allPins.filter((p) => p.kind === 'notable').length);
+	const logPinCount = $derived(allPins.filter((p) => p.kind === 'log').length);
+
+	const visiblePins = $derived(
+		allPins.filter((p) => {
+			if (p.kind === 'notable' && !showNotable) return false;
+			if (p.kind === 'log' && !showLog) return false;
+			const q = pinSearch.trim().toLowerCase();
+			return q === '' || p.search.includes(q) || p.label.toLowerCase().includes(q);
+		})
+	);
+
+	const selectedPin = $derived(allPins.find((p) => p.key === selectedPinKey) ?? null);
+
+	function selectPin(pin: MapPin) {
+		selectedPinKey = pin.key;
+		const url = new URL(window.location.href);
+		url.searchParams.delete('notable');
+		url.searchParams.delete('log');
+		url.searchParams.delete('pin');
+		url.searchParams.delete('label');
+		if (pin.kind === 'notable' && pin.notable) url.searchParams.set('notable', pin.notable.slug);
+		if (pin.kind === 'log' && pin.entry) url.searchParams.set('log', String(pin.entry.id));
+		if (pin.kind === 'adhoc') {
+			url.searchParams.set('pin', `${pin.latitude},${pin.longitude}`);
+			url.searchParams.set('label', pin.label);
+		}
+		history.replaceState(null, '', url);
+	}
+
+	function logHeardUrl(n: NotableFrequency): string {
+		return explorerUrl({ freqHz: n.freq_hz, mode: n.mode, station: n.name, openLog: true });
+	}
+
 	onMount(async () => {
-		const param = Number(page.url.searchParams.get('region'));
-		if ([1, 2, 3].includes(param)) selected = param;
+		const params = page.url.searchParams;
+		const region = Number(params.get('region'));
+		if ([1, 2, 3].includes(region)) selected = region;
 		try {
-			references = await fetchReferences();
+			[references, notable, entries] = await Promise.all([
+				fetchReferences(),
+				fetchNotable(),
+				fetchLog()
+			]);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
+			return;
+		}
+		// Pin deep links: ensure the target layer is visible, then
+		// select (highlight + open the card for) that pin.
+		const notableSlug = params.get('notable');
+		const logId = params.get('log');
+		const pinParam = params.get('pin');
+		if (notableSlug) {
+			showNotable = true;
+			if (allPins.some((p) => p.key === `notable:${notableSlug}`)) {
+				selectedPinKey = `notable:${notableSlug}`;
+			}
+		} else if (logId) {
+			showLog = true;
+			if (allPins.some((p) => p.key === `log:${logId}`)) {
+				selectedPinKey = `log:${logId}`;
+			}
+		} else if (pinParam) {
+			const [lat, lon] = pinParam.split(',').map(Number);
+			if (
+				Number.isFinite(lat) &&
+				Number.isFinite(lon) &&
+				lat >= -90 &&
+				lat <= 90 &&
+				lon >= -180 &&
+				lon <= 180
+			) {
+				const label = params.get('label') || fmtCoordinate(lat, lon);
+				adhocPin = {
+					key: 'adhoc',
+					kind: 'adhoc',
+					label,
+					latitude: lat,
+					longitude: lon,
+					search: label.toLowerCase()
+				};
+				selectedPinKey = 'adhoc';
+			}
 		}
 	});
 
@@ -87,11 +222,31 @@
 	The world is divided into three radio regions, and band edges differ between them — which is why
 	a European band chart will lie to you in Canada. Click a region on the map (or below) to
 	highlight it. Boundaries are schematic; the legal definitions are in ITU Radio Regulations
-	Article 5. <strong>Canada is Region 2.</strong>
+	Article 5. <strong>Canada is Region 2.</strong> Pins mark approximate transmitter locations for
+	notable stations and coordinates from your own logbook — click one for details.
 </p>
 
 <section class="panel map-panel">
-	<svg viewBox="0 0 1000 500" role="img" aria-label="World map with ITU regions">
+	<div class="pin-filters">
+		<label>
+			<input type="checkbox" bind:checked={showNotable} />
+			<span class="dot" style="background:{PIN_COLORS.notable}"></span>
+			Notable stations ({notablePinCount})
+		</label>
+		<label>
+			<input type="checkbox" bind:checked={showLog} />
+			<span class="dot" style="background:{PIN_COLORS.log}"></span>
+			My logbook ({logPinCount})
+		</label>
+		<input
+			type="search"
+			placeholder="Filter pins by station, mode, frequency…"
+			bind:value={pinSearch}
+			aria-label="Filter pins"
+		/>
+		<span class="muted">{visiblePins.length} pin{visiblePins.length === 1 ? '' : 's'} shown</span>
+	</div>
+	<svg viewBox="0 0 1000 500" role="img" aria-label="World map with ITU regions and station pins">
 		<defs>
 			<clipPath id="land-clip">
 				<path d={LAND_PATH} />
@@ -130,6 +285,28 @@
 		<text x={x(-100)} y={y(45)} class="map-label">REGION 2</text>
 		<text x={x(105)} y={y(35)} class="map-label">REGION 3</text>
 		<text x={x(-100)} y={y(58)} class="map-sub">Canada</text>
+		<!-- station pins -->
+		{#each visiblePins as pin (pin.key)}
+			{#if selectedPinKey === pin.key}
+				<circle cx={x(pin.longitude)} cy={y(pin.latitude)} r="9" class="pin-pulse" />
+				<circle cx={x(pin.longitude)} cy={y(pin.latitude)} r="9" class="pin-ring" />
+			{/if}
+			<circle
+				cx={x(pin.longitude)}
+				cy={y(pin.latitude)}
+				r="5"
+				class="pin"
+				class:selected={selectedPinKey === pin.key}
+				style="fill:{PIN_COLORS[pin.kind]}"
+				onclick={() => selectPin(pin)}
+				role="button"
+				tabindex="0"
+				aria-label="Pin: {pin.label}"
+				onkeydown={(e) => e.key === 'Enter' && selectPin(pin)}
+			>
+				<title>{pin.label} — {fmtCoordinate(pin.latitude, pin.longitude)}</title>
+			</circle>
+		{/each}
 	</svg>
 	<div class="region-buttons">
 		{#each REGIONS as region (region.n)}
@@ -142,6 +319,54 @@
 			</button>
 		{/each}
 	</div>
+	{#if selectedPin}
+		<div class="pin-card">
+			<button class="pin-close" onclick={() => (selectedPinKey = null)} aria-label="Close pin details">
+				×
+			</button>
+			{#if selectedPin.notable}
+				{@const n = selectedPin.notable}
+				<h3>
+					<span class="dot" style="background:{PIN_COLORS.notable}"></span>
+					{n.name}
+				</h3>
+				<p class="mono">
+					{fmtFreq(n.freq_hz)} ·
+					{#each modeChips(n.mode) as chip}
+						{#if chip.slug}<a href={modeUrl(chip.slug)}>{chip.label}</a>{:else}{chip.label}{/if}
+					{/each}
+					· {n.location}
+				</p>
+				<p class="muted">
+					Approximate transmitter location: {fmtCoordinate(selectedPin.latitude, selectedPin.longitude)}
+				</p>
+				<p>{n.description}</p>
+				<p class="pin-actions">
+					<a class="btn" href={tuneUrl(n.freq_hz)}>Tune Scope</a>
+					<a class="btn" href={logHeardUrl(n)}>+ Log Heard</a>
+					<a class="btn" href="/guide">Shortwave Guide</a>
+				</p>
+			{:else if selectedPin.entry}
+				{@const e = selectedPin.entry}
+				<h3>
+					<span class="dot" style="background:{PIN_COLORS.log}"></span>
+					{e.station || 'Logbook entry'}
+				</h3>
+				<p class="mono">
+					{fmtFreq(e.freq_hz)}{e.mode ? ` · ${e.mode}` : ''} · {fmtDateTime(e.heard_at)}
+				</p>
+				<p class="muted">{fmtCoordinate(selectedPin.latitude, selectedPin.longitude)}</p>
+				{#if e.notes}<p>{e.notes}</p>{/if}
+				<p class="pin-actions">
+					<a class="btn" href={tuneUrl(e.freq_hz)}>Tune Scope</a>
+					<a class="btn" href="/logbook">Station Logbook</a>
+				</p>
+			{:else}
+				<h3>{selectedPin.label}</h3>
+				<p class="muted">{fmtCoordinate(selectedPin.latitude, selectedPin.longitude)}</p>
+			{/if}
+		</div>
+	{/if}
 </section>
 
 <section class="panel detail" style="border-color:{current.color}">
@@ -151,6 +376,8 @@
 	<p class="muted">
 		Band Reference rows link here with <span class="mono">/regions?region={current.n}</span>;
 		allocation ranges link back to the Spectrum Explorer, and mode chips link to the Modes page.
+		Station pins deep-link as <span class="mono">/regions?notable=&lt;slug&gt;</span> or
+		<span class="mono">/regions?log=&lt;id&gt;</span>.
 	</p>
 </section>
 
@@ -177,6 +404,31 @@
 	.map-panel {
 		padding: 0.75rem;
 		background: #070b12;
+	}
+	.pin-filters {
+		display: flex;
+		gap: 1rem;
+		align-items: center;
+		flex-wrap: wrap;
+		padding: 0.25rem 0.25rem 0.75rem;
+	}
+	.pin-filters label {
+		display: inline-flex;
+		gap: 0.4rem;
+		align-items: center;
+		cursor: pointer;
+	}
+	.pin-filters input[type='search'] {
+		min-width: 260px;
+		flex: 1;
+		max-width: 420px;
+	}
+	.dot {
+		display: inline-block;
+		width: 0.65rem;
+		height: 0.65rem;
+		border-radius: 50%;
+		vertical-align: baseline;
 	}
 	svg {
 		width: 100%;
@@ -227,12 +479,70 @@
 		text-anchor: middle;
 		pointer-events: none;
 	}
+	.pin {
+		stroke: #070b12;
+		stroke-width: 1.4;
+		cursor: pointer;
+	}
+	.pin:hover,
+	.pin.selected {
+		stroke: #f8fafc;
+		stroke-width: 2;
+	}
+	.pin-ring {
+		fill: none;
+		stroke: #f8fafc;
+		stroke-width: 1.6;
+		pointer-events: none;
+	}
+	.pin-pulse {
+		fill: none;
+		stroke: #f8fafc;
+		stroke-width: 1.2;
+		pointer-events: none;
+		transform-origin: center;
+		transform-box: fill-box;
+		animation: pin-pulse 1.6s ease-out infinite;
+	}
+	@keyframes pin-pulse {
+		from {
+			transform: scale(0.6);
+			opacity: 0.9;
+		}
+		to {
+			transform: scale(2.4);
+			opacity: 0;
+		}
+	}
 	.region-buttons {
 		display: flex;
 		gap: 0.6rem;
 		justify-content: center;
 		padding: 0.6rem 0 0.2rem;
 		flex-wrap: wrap;
+	}
+	.pin-card {
+		position: relative;
+		margin-top: 0.75rem;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.9rem 1rem;
+		background: var(--panel, #0b1220);
+	}
+	.pin-card h3 {
+		margin: 0 2rem 0.4rem 0;
+	}
+	.pin-close {
+		position: absolute;
+		top: 0.5rem;
+		right: 0.5rem;
+		padding: 0.1rem 0.55rem;
+	}
+	.pin-actions {
+		display: flex;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+		margin-bottom: 0;
 	}
 	.detail,
 	section.panel {

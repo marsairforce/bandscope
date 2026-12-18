@@ -45,6 +45,9 @@ export interface NotableFrequency {
 	location: string;
 	description: string;
 	schedule: string;
+	/** Approximate transmitter location (WGS84), when known. */
+	latitude: number | null;
+	longitude: number | null;
 	/** 'seed' = from data/notable.csv; 'user' = overlay/CRUD layer. */
 	source: string;
 	locked: number;
@@ -127,6 +130,8 @@ export interface LogEntry {
 	receiver: string;
 	antenna: string;
 	notes: string;
+	latitude: number | null;
+	longitude: number | null;
 }
 
 export type LogInput = Omit<LogEntry, 'id'>;

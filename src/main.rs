@@ -77,6 +77,9 @@ struct NotableFrequency {
     location: String,
     description: String,
     schedule: String,
+    /// Approximate transmitter location (WGS84), when known.
+    latitude: Option<f64>,
+    longitude: Option<f64>,
     /// 'seed' (from data/notable.csv) or 'user' (overlay/CRUD layer).
     source: String,
     locked: i64,
@@ -129,6 +132,10 @@ struct NotableInput {
     description: String,
     #[serde(default)]
     schedule: String,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +164,9 @@ struct LogEntry {
     receiver: String,
     antenna: String,
     notes: String,
+    /// Where the station is (or where it was heard), WGS84, optional.
+    latitude: Option<f64>,
+    longitude: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +185,10 @@ struct LogInput {
     antenna: String,
     #[serde(default)]
     notes: String,
+    #[serde(default)]
+    latitude: Option<f64>,
+    #[serde(default)]
+    longitude: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,7 +292,7 @@ async fn list_references(
 }
 
 const NOTABLE_COLUMNS: &str = "id, slug, name, freq_hz, mode, category, location, description, \
-    schedule, source, locked, deleted";
+    schedule, latitude, longitude, source, locked, deleted";
 
 async fn list_notable(
     State(pool): State<SqlitePool>,
@@ -308,6 +322,27 @@ fn slugify(name: &str, freq_hz: f64) -> String {
     format!("{}-{}", if slug.is_empty() { "station".into() } else { slug }, freq_hz as i64)
 }
 
+/// Coordinates are both-or-neither and in range; a lone latitude is
+/// almost certainly a form mistake, not a place.
+fn validate_coordinates(latitude: Option<f64>, longitude: Option<f64>) -> ApiResult<()> {
+    match (latitude, longitude) {
+        (None, None) => Ok(()),
+        (Some(lat), Some(lon))
+            if lat.is_finite() && lon.is_finite() && (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) =>
+        {
+            Ok(())
+        }
+        (Some(_), Some(_)) => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "latitude must be -90..90 and longitude -180..180".into(),
+        )),
+        _ => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "latitude and longitude must be given together".into(),
+        )),
+    }
+}
+
 fn validate_notable(input: &NotableInput) -> ApiResult<()> {
     if input.name.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "name is required".into()));
@@ -318,7 +353,7 @@ fn validate_notable(input: &NotableInput) -> ApiResult<()> {
     if !["amateur", "time_space", "aviation_marine", "utility"].contains(&input.category.as_str()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "unknown category".into()));
     }
-    Ok(())
+    validate_coordinates(input.latitude, input.longitude)
 }
 
 async fn get_notable(pool: &SqlitePool, slug: &str) -> ApiResult<NotableFrequency> {
@@ -353,11 +388,12 @@ async fn create_notable(
     }
     sqlx::query(
         "INSERT INTO notable_frequencies \
-           (slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+           (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
     )
     .bind(&slug).bind(&input.name).bind(input.freq_hz).bind(&input.mode)
     .bind(&input.category).bind(&input.location).bind(&input.description).bind(&input.schedule)
+    .bind(input.latitude).bind(input.longitude)
     .execute(&pool).await?;
     Ok((StatusCode::CREATED, Json(get_notable(&pool, &slug).await?)))
 }
@@ -372,11 +408,12 @@ async fn update_notable(
     // layer (copy-on-write) and un-tombstones.
     let result = sqlx::query(
         "UPDATE notable_frequencies SET name = ?, freq_hz = ?, mode = ?, category = ?, \
-           location = ?, description = ?, schedule = ?, source = 'user', deleted = 0 \
-         WHERE slug = ?",
+           location = ?, description = ?, schedule = ?, latitude = ?, longitude = ?, \
+           source = 'user', deleted = 0 WHERE slug = ?",
     )
     .bind(&input.name).bind(input.freq_hz).bind(&input.mode).bind(&input.category)
-    .bind(&input.location).bind(&input.description).bind(&input.schedule).bind(&slug)
+    .bind(&input.location).bind(&input.description).bind(&input.schedule)
+    .bind(input.latitude).bind(input.longitude).bind(&slug)
     .execute(&pool).await?;
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "notable frequency not found".into()));
@@ -511,11 +548,11 @@ fn validate(input: &LogInput) -> ApiResult<()> {
             "freq_hz must be a positive number".into(),
         ));
     }
-    Ok(())
+    validate_coordinates(input.latitude, input.longitude)
 }
 
 const LOG_COLUMNS: &str =
-    "id, heard_at, freq_hz, mode, station, rst, receiver, antenna, notes";
+    "id, heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude";
 
 async fn list_log(
     State(pool): State<SqlitePool>,
@@ -569,8 +606,8 @@ async fn create_log(
 ) -> ApiResult<(StatusCode, Json<LogEntry>)> {
     validate(&input)?;
     let id = sqlx::query(
-        "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -580,6 +617,8 @@ async fn create_log(
     .bind(&input.receiver)
     .bind(&input.antenna)
     .bind(&input.notes)
+    .bind(input.latitude)
+    .bind(input.longitude)
     .execute(&pool)
     .await?
     .last_insert_rowid();
@@ -600,7 +639,7 @@ async fn update_log(
     validate(&input)?;
     let result = sqlx::query(
         "UPDATE log_entries SET heard_at = ?, freq_hz = ?, mode = ?, station = ?, rst = ?, \
-         receiver = ?, antenna = ?, notes = ? WHERE id = ?",
+         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? WHERE id = ?",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -610,6 +649,8 @@ async fn update_log(
     .bind(&input.receiver)
     .bind(&input.antenna)
     .bind(&input.notes)
+    .bind(input.latitude)
+    .bind(input.longitude)
     .bind(id)
     .execute(&pool)
     .await?;
@@ -679,10 +720,10 @@ fn csv_field(s: &str) -> String {
 }
 
 fn log_to_csv(rows: &[LogEntry]) -> String {
-    let mut out = String::from("id,heard_at,freq_hz,freq_mhz,mode,station,rst,receiver,antenna,notes\n");
+    let mut out = String::from("id,heard_at,freq_hz,freq_mhz,mode,station,rst,receiver,antenna,notes,latitude,longitude\n");
     for e in rows {
         out.push_str(&format!(
-            "{},{},{:.0},{:.6},{},{},{},{},{},{}\n",
+            "{},{},{:.0},{:.6},{},{},{},{},{},{},{},{}\n",
             e.id,
             csv_field(&e.heard_at),
             e.freq_hz,
@@ -693,6 +734,8 @@ fn log_to_csv(rows: &[LogEntry]) -> String {
             csv_field(&e.receiver),
             csv_field(&e.antenna),
             csv_field(&e.notes),
+            e.latitude.map(|v| v.to_string()).unwrap_or_default(),
+            e.longitude.map(|v| v.to_string()).unwrap_or_default(),
         ));
     }
     out
@@ -716,6 +759,30 @@ fn adif_date_time(heard_at: &str) -> (String, String) {
     (date, time)
 }
 
+/// Maidenhead locator (6 characters, e.g. FN25ch for Ottawa) from
+/// WGS84 coordinates — the grid square ADIF logbooks speak.
+fn maidenhead(latitude: f64, longitude: f64) -> String {
+    let lon = longitude + 180.0;
+    let lat = latitude + 90.0;
+    let field_lon = (lon / 20.0) as usize;
+    let field_lat = (lat / 10.0) as usize;
+    let square_lon = ((lon % 20.0) / 2.0) as usize;
+    let square_lat = (lat % 10.0) as usize;
+    let sub_lon = ((lon % 2.0) * 12.0) as usize;
+    let sub_lat = ((lat % 1.0) * 24.0) as usize;
+    let upper = |i: usize| (b'A' + i.min(17) as u8) as char;
+    let lower = |i: usize| (b'a' + i.min(23) as u8) as char;
+    format!(
+        "{}{}{}{}{}{}",
+        upper(field_lon),
+        upper(field_lat),
+        square_lon.min(9),
+        square_lat.min(9),
+        lower(sub_lon),
+        lower(sub_lat)
+    )
+}
+
 fn log_to_adif(rows: &[LogEntry]) -> String {
     let mut out = String::from(
         "Bandscope logbook export\n<ADIF_VER:5>3.1.0 <PROGRAMID:9>Bandscope <EOH>\n",
@@ -735,6 +802,9 @@ fn log_to_adif(rows: &[LogEntry]) -> String {
         out.push_str(&adif_field("FREQ", &format!("{:.6}", e.freq_hz / 1e6)));
         out.push_str(&adif_field("MODE", &e.mode.to_uppercase()));
         out.push_str(&adif_field("RST_RCVD", &e.rst));
+        if let (Some(lat), Some(lon)) = (e.latitude, e.longitude) {
+            out.push_str(&adif_field("GRIDSQUARE", &maidenhead(lat, lon)));
+        }
         out.push_str(&adif_field("COMMENT", comment.trim()));
         out.push_str("<EOR>\n");
     }
@@ -895,6 +965,8 @@ mod tests {
             receiver: "RTL-SDR Blog V4".into(),
             antenna: "long wire".into(),
             notes: "calling CQ, \"loud\"".into(),
+            latitude: Some(45.295),
+            longitude: Some(-75.758),
         }
     }
 
@@ -903,7 +975,19 @@ mod tests {
         let csv = log_to_csv(&[entry()]);
         assert!(csv.starts_with("id,heard_at,"));
         assert!(csv.contains("7074000,7.074000,FT8,VE3ABC"));
-        assert!(csv.contains("\"calling CQ, \"\"loud\"\"\""));
+        assert!(csv.contains("\"calling CQ, \"\"loud\"\"\",45.295,-75.758"));
+    }
+
+    #[test]
+    fn coordinate_validation_and_maidenhead() {
+        assert!(validate_coordinates(None, None).is_ok());
+        assert!(validate_coordinates(Some(45.295), Some(-75.758)).is_ok());
+        assert!(validate_coordinates(Some(45.295), None).is_err());
+        assert!(validate_coordinates(Some(91.0), Some(0.0)).is_err());
+        assert!(validate_coordinates(Some(0.0), Some(-181.0)).is_err());
+        assert_eq!(maidenhead(45.295, -75.758), "FN25ch"); // Ottawa (CHU)
+        assert_eq!(maidenhead(40.68, -105.04), "DN70lq"); // Fort Collins (WWV)
+        assert_eq!(maidenhead(-33.87, 151.21), "QF56od"); // Sydney
     }
 
     #[test]
@@ -915,6 +999,7 @@ mod tests {
         assert!(adi.contains("<TIME_ON:6>013045"));
         assert!(adi.contains("<FREQ:8>7.074000"));
         assert!(adi.contains("<MODE:3>FT8"));
+        assert!(adi.contains("<GRIDSQUARE:6>FN25ch"));
         assert!(adi.contains("<EOR>"));
     }
 
@@ -979,7 +1064,17 @@ mod tests {
                 n["slug"]
             );
             assert!(!n["description"].is_empty(), "{}", n["slug"]);
+            match (n["latitude"].parse::<f64>(), n["longitude"].parse::<f64>()) {
+                (Ok(lat), Ok(lon)) => {
+                    assert!((-90.0..=90.0).contains(&lat), "{}", n["slug"]);
+                    assert!((-180.0..=180.0).contains(&lon), "{}", n["slug"]);
+                }
+                (Err(_), Err(_)) => assert!(n["latitude"].is_empty() && n["longitude"].is_empty(), "{}", n["slug"]),
+                _ => panic!("half a coordinate for {}", n["slug"]),
+            }
         }
+        let pinned = notable.iter().filter(|n| !n["latitude"].is_empty()).count();
+        assert_eq!(pinned, 10, "seed transmitter pins");
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@
 		type ShortwaveBand
 	} from '../../lib/api';
 	import { explorerUrl, tuneUrl } from '../../lib/deeplink';
-	import { modeChips, modeUrl } from '../../lib/links';
+	import { fmtCoordinate, modeChips, modeUrl, notablePinUrl } from '../../lib/links';
 
 	let bands = $state<ShortwaveBand[]>([]);
 	let notable = $state<NotableFrequency[]>([]);
@@ -130,6 +130,15 @@
 				</p>
 			</div>
 			<div class="notable-actions">
+				{#if n.latitude !== null && n.longitude !== null}
+					<a
+						class="btn"
+						href={notablePinUrl(n.slug)}
+						title="Approximate transmitter location: {fmtCoordinate(n.latitude, n.longitude)}"
+					>
+						⌖ Map pin
+					</a>
+				{/if}
 				<a class="btn" href={tuneUrl(n.freq_hz)}>Tune Scope</a>
 				<a class="btn log-btn" href={logUrl(n)}>+ Log Heard</a>
 			</div>

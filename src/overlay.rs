@@ -82,6 +82,8 @@ pub const COLLECTIONS: &[CollectionDef] = &[
             "location",
             "description",
             "schedule",
+            "latitude",
+            "longitude",
         ],
         embedded: include_str!("../data/notable.csv"),
     },
@@ -243,7 +245,7 @@ pub fn format_num(v: f64) -> String {
 
 fn normalize_row(def: &CollectionDef, mut row: Row) -> Row {
     for col in def.columns {
-        if col.contains("hz") {
+        if col.contains("hz") || *col == "latitude" || *col == "longitude" {
             if let Some(v) = row.get(*col).and_then(|s| s.parse::<f64>().ok()) {
                 row.insert((*col).to_string(), format_num(v));
             }
@@ -451,6 +453,9 @@ fn get<'a>(row: &'a Row, col: &str) -> &'a str {
 fn get_f64(row: &Row, col: &str) -> f64 {
     get(row, col).parse().unwrap_or(0.0)
 }
+fn get_opt_f64(row: &Row, col: &str) -> Option<f64> {
+    get(row, col).trim().parse().ok()
+}
 
 pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Result<Vec<Row>> {
     let mut rows = Vec::new();
@@ -495,15 +500,17 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
             }
         }
         "notable" => {
-            let db = sqlx::query_as::<_, (String, String, f64, String, String, String, String, String, String, i64, i64)>(
-                "SELECT slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted FROM notable_frequencies",
+            let db = sqlx::query_as::<_, (String, String, f64, String, String, String, String, String, Option<f64>, Option<f64>, String, i64, i64)>(
+                "SELECT slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted FROM notable_frequencies",
             ).fetch_all(pool).await?;
-            for (slug, name, freq, mode, category, location, description, schedule, source, locked, deleted) in db {
+            for (slug, name, freq, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) in db {
                 rows.push(BTreeMap::from([
                     ("slug".into(), slug), ("name".into(), name),
                     ("freq_hz".into(), format_num(freq)), ("mode".into(), mode),
                     ("category".into(), category), ("location".into(), location),
                     ("description".into(), description), ("schedule".into(), schedule),
+                    ("latitude".into(), latitude.map(format_num).unwrap_or_default()),
+                    ("longitude".into(), longitude.map(format_num).unwrap_or_default()),
                     ("_source".into(), source), ("_locked".into(), locked.to_string()),
                     ("_deleted".into(), deleted.to_string()),
                 ]));
@@ -579,10 +586,11 @@ pub async fn replace_db_rows(
             }
             "notable" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO notable_frequencies (slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO notable_frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                     .bind(get(row, "slug")).bind(get(row, "name")).bind(get_f64(row, "freq_hz"))
                     .bind(get(row, "mode")).bind(get(row, "category")).bind(get(row, "location"))
                     .bind(get(row, "description")).bind(get(row, "schedule"))
+                    .bind(get_opt_f64(row, "latitude")).bind(get_opt_f64(row, "longitude"))
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             "modes" => {
@@ -857,13 +865,15 @@ mod tests {
             ("location".into(), "".into()),
             ("description".into(), "d".into()),
             ("schedule".into(), "".into()),
+            ("latitude".into(), "".into()),
+            ("longitude".into(), "".into()),
         ])
     }
 
     #[test]
     fn csv_round_trip_with_quotes() {
-        let text = "slug,name,freq_hz,mode,category,location,description,schedule\n\
-                    a,\"Name, with comma\",100,CW,utility,\"Here, there\",\"say \"\"hi\"\"\",\n";
+        let text = "slug,name,freq_hz,mode,category,location,description,schedule,latitude,longitude\n\
+                    a,\"Name, with comma\",100,CW,utility,\"Here, there\",\"say \"\"hi\"\"\",,45.295,-75.758\n";
         let rows = parse_csv(text, def()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "Name, with comma");
