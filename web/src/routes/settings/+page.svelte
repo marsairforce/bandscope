@@ -41,7 +41,8 @@
 			description: '',
 			schedule: '',
 			latitude: null,
-			longitude: null
+			longitude: null,
+			retired_as_of: null
 		};
 	}
 
@@ -87,11 +88,13 @@
 			description: n.description,
 			schedule: n.schedule,
 			latitude: n.latitude,
-			longitude: n.longitude
+			longitude: n.longitude,
+			retired_as_of: n.retired_as_of
 		};
 	}
 
 	async function save() {
+		if (!form.retired_as_of) form.retired_as_of = null;
 		await run(async () => {
 			if (editing === 'new') {
 				const created = await createNotable(form);
@@ -277,6 +280,10 @@
 			<label>
 				Longitude (optional)
 				<input type="number" step="any" min="-180" max="180" bind:value={form.longitude} placeholder="-75.758" />
+			</label>
+			<label>
+				Retired as of (optional)
+				<input type="date" bind:value={form.retired_as_of} />
 			</label>
 			<div class="wide">
 				<button class="primary" disabled={busy} type="submit">Save</button>

@@ -20,7 +20,7 @@ Marine MF/HF SSB,aviation_marine,1605000.0,4000000.0,SSB,Ship/shore radiotelepho
 120 m tropical broadcast,broadcast,2300000.0,2495000.0,AM,"Tropical-band broadcasting, mostly equatorial stations audible on winter nights.",Global
 WWV / WWVH time signals,time_space,2499000.0,2501000.0,AM voice + ticks,"NIST (WWV, Colorado) and WWVH (Hawaii) on 2.5, 5, 10, 15, 20 MHz (WWV also 25 MHz). This marker is 2.5 MHz; see also 5/10/15/20 MHz markers.",North America / Pacific
 90 m tropical broadcast,broadcast,3200000.0,3400000.0,AM,Tropical-band broadcasting.,Global
-CHU time signal 3.330 MHz,time_space,3329500.0,3330500.0,AM/FSK voice,"Canada's NRC time station CHU, Ottawa. Also 7.850 and 14.670 MHz; bilingual voice announcements.",Canada
+CHU time signal 3.330 MHz,time_space,3329500.0,3330500.0,AM/FSK voice,"Canada's NRC time station CHU, Ottawa — retired 2026-06-22 after a century on air. Also 7.850 and 14.670 MHz; bilingual voice announcements.",Canada
 80 m amateur band,amateur,3500000.0,4000000.0,"CW, SSB, FT8","Region 2 gets the full 3.5-4.0 MHz. Regional nets by day, DX by night; FT8 on 3.573 MHz.",ITU Region 2 incl. Canada
 75 m broadcast,broadcast,3900000.0,4000000.0,AM,Shortwave broadcast segment overlapping the top of 80 m in Region 2.,ITU Region 1/3 mostly
 Aviation HF (MWARA),aviation_marine,4650000.0,4750000.0,SSB,"Major World Air Route Area frequencies for oceanic ATC; several sub-bands across HF, this is one. Edges approximate.",Global (approx.)
@@ -32,7 +32,7 @@ Marine HF 6 MHz,aviation_marine,6200000.0,6525000.0,SSB,Ship/shore radiotelephon
 ISM 6.78 MHz,utility,6765000.0,6795000.0,various,Industrial/scientific/medical allocation; also used by some RFID/NFC-like systems.,Global
 40 m amateur band,amateur,7000000.0,7300000.0,"CW, SSB, FT8",Workhorse HF band. Region 2 extends to 7.3 MHz; FT8 on 7.074 MHz. Broadcasters share 7.1-7.6 MHz elsewhere.,ITU Region 2 incl. Canada
 41 m broadcast,broadcast,7200000.0,7450000.0,AM,Shortwave broadcast band; in Region 2 it sits just above the 40 m amateur band.,Global
-CHU time signal 7.850 MHz,time_space,7849500.0,7850500.0,AM/FSK voice,"CHU Ottawa, usually the strongest CHU frequency in eastern/central Canada.",Canada
+CHU time signal 7.850 MHz,time_space,7849500.0,7850500.0,AM/FSK voice,"CHU Ottawa (retired 2026-06-22), formerly the strongest CHU frequency in eastern/central Canada.",Canada
 Marine HF 8 MHz,aviation_marine,8100000.0,8815000.0,SSB,Ship/shore radiotelephone; 8291 kHz distress/calling. Edges approximate.,Global (approx.)
 Aviation HF 8 MHz,aviation_marine,8815000.0,9040000.0,SSB,"Oceanic ATC (MWARA) sub-band, e.g. North Atlantic tracks. Edges approximate.",Global (approx.)
 31 m broadcast,broadcast,9400000.0,9900000.0,AM,Prime evening shortwave broadcast band.,Global
@@ -43,7 +43,7 @@ Marine HF 12 MHz,aviation_marine,12230000.0,13200000.0,SSB,Ship/shore radiotelep
 ISM 13.56 MHz,utility,13553000.0,13567000.0,RFID/NFC,"HF RFID and NFC; also a propagation marker — if 13.56 is loud, 20 m is open.",Global
 22 m broadcast,broadcast,13570000.0,13870000.0,AM,Shortwave broadcast.,Global
 20 m amateur band,amateur,14000000.0,14350000.0,"CW, SSB, FT8",The DX band: worldwide contacts most of the day; FT8 on 14.074 MHz.,Global
-CHU time signal 14.670 MHz,time_space,14669500.0,14670500.0,AM/FSK voice,CHU Ottawa daytime frequency.,Canada
+CHU time signal 14.670 MHz,time_space,14669500.0,14670500.0,AM/FSK voice,CHU Ottawa daytime frequency (retired 2026-06-22).,Canada
 WWV 15 MHz,time_space,14999000.0,15001000.0,AM voice + ticks,WWV/WWVH 15 MHz; daytime propagation check.,North America / Pacific
 19 m broadcast,broadcast,15100000.0,15800000.0,AM,Daytime shortwave broadcast band.,Global
 Marine HF 16 MHz,aviation_marine,16360000.0,17410000.0,SSB,Ship/shore radiotelephone; 16420 kHz distress/calling. Edges approximate.,Global (approx.)

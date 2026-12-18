@@ -151,3 +151,44 @@ moves to PostgreSQL *and* grows spatial questions ("stations within
 500 km", track logs), `geography(Point, 4326)` replaces the column pair
 and the API keeps speaking lat/lon. Until then plain columns are the
 honest size of the problem.
+
+## 2026-12-18 — Map drill-in levels and seeded-country curation
+
+**Pattern.** A reference map gets levels, not pages: world (region
+highlight) → region (zoomed viewBox, country borders + labels) →
+country (detail panel). Zoom is a viewBox interpolation over the same
+bundled equirectangular SVG, so pins, filters and deep links keep
+working at every level with stroke/pin sizes scaled by zoom; reduced
+motion gets an instant jump. Geometry for all countries is bundled
+(Natural Earth 110m, ~133 KB), but *curated data* is seeded only
+where it matters (12 countries: regulator, reference link, allocation
+differences) as an overlay collection keyed by ISO code — unseeded
+countries render borders + region and say so, inviting a row. Deep
+links encode level: `?region=2`, `?country=CA`, World resets.
+
+**Where used.** Bandscope `feat/region-drill-in` (Regions page).
+Periodic Lab analogue: table → element → isotope/molecule drill-in
+with seeded-vs-fetched detail tiers.
+
+**Divergence.** Country region assignment is centroid-based with
+transcontinental overrides (Russia, Turkey, Kazakhstan…) — schematic
+like the region overlays, labelled as such; the legal text stays ITU
+Article 5. Curation grows by overlay rows, not by geometry edits.
+
+## 2026-12-18 — Retired stations are data, not deletion
+
+**Pattern.** A station that leaves the air gains `retired_as_of`
+(ISO date, nullable) instead of being deleted: history, coordinates
+and pins survive, listening lists hide retired rows by default
+(Guide "Hide retired" on; map "Show retired" off), toggles reveal
+them dimmed with a "Retired <date>" badge, and deep links force
+reveal. Structured date beats prose annotation — filtering, badges
+and future "retired this year" views all read the same column.
+First case: CHU, Canada's NRC time signal, discontinued 2026-06-22
+after a century on air.
+
+**Where used.** Bandscope notable frequencies (migration 007,
+overlay CSV column, Settings date field, API date validation).
+
+**Divergence.** Periodic Lab analogue: deprecated/superseded entries
+stay visible-but-marked rather than vanishing from the reference.

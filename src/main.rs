@@ -80,6 +80,8 @@ struct NotableFrequency {
     /// Approximate transmitter location (WGS84), when known.
     latitude: Option<f64>,
     longitude: Option<f64>,
+    /// ISO yyyy-mm-dd when the station left the air; None while live.
+    retired_as_of: Option<String>,
     /// 'seed' (from data/notable.csv) or 'user' (overlay/CRUD layer).
     source: String,
     locked: i64,
@@ -117,6 +119,20 @@ struct ExternalReference {
     deleted: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct Country {
+    id: i64,
+    code: String,
+    name: String,
+    region: String,
+    regulator: String,
+    reference_url: String,
+    notes: String,
+    source: String,
+    locked: i64,
+    deleted: i64,
+}
+
 #[derive(Debug, Deserialize)]
 struct NotableInput {
     #[serde(default)]
@@ -136,6 +152,8 @@ struct NotableInput {
     latitude: Option<f64>,
     #[serde(default)]
     longitude: Option<f64>,
+    #[serde(default)]
+    retired_as_of: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -291,8 +309,18 @@ async fn list_references(
     Ok(Json(rows))
 }
 
+async fn list_countries(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Country>>> {
+    let rows = sqlx::query_as::<_, Country>(
+        "SELECT id, code, name, region, regulator, reference_url, notes, source, locked, deleted \
+         FROM countries WHERE deleted = 0 ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}
+
 const NOTABLE_COLUMNS: &str = "id, slug, name, freq_hz, mode, category, location, description, \
-    schedule, latitude, longitude, source, locked, deleted";
+    schedule, latitude, longitude, retired_as_of, source, locked, deleted";
 
 async fn list_notable(
     State(pool): State<SqlitePool>,
@@ -343,6 +371,27 @@ fn validate_coordinates(latitude: Option<f64>, longitude: Option<f64>) -> ApiRes
     }
 }
 
+/// ISO yyyy-mm-dd with a real calendar day (leap years honoured).
+fn valid_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        s[0..4].parse::<i64>(),
+        s[5..7].parse::<u32>(),
+        s[8..10].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    if !(1..=12).contains(&m) || d == 0 {
+        return false;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    d <= days[(m - 1) as usize]
+}
+
 fn validate_notable(input: &NotableInput) -> ApiResult<()> {
     if input.name.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "name is required".into()));
@@ -352,6 +401,14 @@ fn validate_notable(input: &NotableInput) -> ApiResult<()> {
     }
     if !["amateur", "time_space", "aviation_marine", "utility"].contains(&input.category.as_str()) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "unknown category".into()));
+    }
+    if let Some(date) = &input.retired_as_of {
+        if !valid_iso_date(date) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "retired_as_of must be an ISO date (yyyy-mm-dd) or null".into(),
+            ));
+        }
     }
     validate_coordinates(input.latitude, input.longitude)
 }
@@ -388,12 +445,12 @@ async fn create_notable(
     }
     sqlx::query(
         "INSERT INTO notable_frequencies \
-           (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+           (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, retired_as_of, source, locked, deleted) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
     )
     .bind(&slug).bind(&input.name).bind(input.freq_hz).bind(&input.mode)
     .bind(&input.category).bind(&input.location).bind(&input.description).bind(&input.schedule)
-    .bind(input.latitude).bind(input.longitude)
+    .bind(input.latitude).bind(input.longitude).bind(&input.retired_as_of)
     .execute(&pool).await?;
     Ok((StatusCode::CREATED, Json(get_notable(&pool, &slug).await?)))
 }
@@ -408,12 +465,12 @@ async fn update_notable(
     // layer (copy-on-write) and un-tombstones.
     let result = sqlx::query(
         "UPDATE notable_frequencies SET name = ?, freq_hz = ?, mode = ?, category = ?, \
-           location = ?, description = ?, schedule = ?, latitude = ?, longitude = ?, \
+           location = ?, description = ?, schedule = ?, latitude = ?, longitude = ?, retired_as_of = ?, \
            source = 'user', deleted = 0 WHERE slug = ?",
     )
     .bind(&input.name).bind(input.freq_hz).bind(&input.mode).bind(&input.category)
     .bind(&input.location).bind(&input.description).bind(&input.schedule)
-    .bind(input.latitude).bind(input.longitude).bind(&slug)
+    .bind(input.latitude).bind(input.longitude).bind(&input.retired_as_of).bind(&slug)
     .execute(&pool).await?;
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "notable frequency not found".into()));
@@ -922,6 +979,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/shortwave-bands", get(list_shortwave_bands))
         .route("/api/modes", get(list_modes))
         .route("/api/references", get(list_references))
+        .route("/api/countries", get(list_countries))
         .route("/api/notable", get(list_notable).post(create_notable))
         .route(
             "/api/notable/{slug}",
@@ -1096,7 +1154,7 @@ mod tests {
 
         // First run loads everything.
         let loaded = overlay::seed_if_empty(&pool, &dir).await.unwrap();
-        assert_eq!(loaded.len(), 6);
+        assert_eq!(loaded.len(), 7);
         let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
         assert_eq!(rows.len(), 34);
 
@@ -1158,6 +1216,33 @@ mod tests {
         let refs = overlay::parse_csv(ref_def.embedded, ref_def).unwrap();
         assert_eq!(refs.len(), 4);
         assert!(refs.iter().all(|r| r["url"].starts_with("https://")));
+        let country_def = overlay::collection("countries").unwrap();
+        let countries = overlay::parse_csv(country_def.embedded, country_def).unwrap();
+        assert_eq!(countries.len(), 12);
+        for c in &countries {
+            assert_eq!(c["code"].len(), 2, "{}", c["code"]);
+            assert!(["1", "2", "3"].contains(&c["region"].as_str()), "{}", c["code"]);
+            assert!(!c["regulator"].is_empty() && !c["notes"].is_empty(), "{}", c["code"]);
+            assert!(c["reference_url"].is_empty() || c["reference_url"].starts_with("https://"));
+        }
+        let ca = countries.iter().find(|c| c["code"] == "CA").unwrap();
+        assert_eq!(ca["region"], "2");
+    }
+
+    #[test]
+    fn retired_date_validation_and_chu_seed() {
+        assert!(valid_iso_date("2026-06-22"));
+        assert!(valid_iso_date("2024-02-29"));
+        assert!(!valid_iso_date("2026-02-29"));
+        assert!(!valid_iso_date("2026-13-01"));
+        assert!(!valid_iso_date("22-06-2026"));
+        assert!(!valid_iso_date("2026-6-22"));
+        let def = overlay::collection("notable").unwrap();
+        let rows = overlay::parse_csv(def.embedded, def).unwrap();
+        let chu: Vec<_> = rows.iter().filter(|r| r["slug"].starts_with("chu-")).collect();
+        assert_eq!(chu.len(), 3);
+        assert!(chu.iter().all(|r| r["retired_as_of"] == "2026-06-22"));
+        assert_eq!(rows.iter().filter(|r| !r["retired_as_of"].is_empty()).count(), 3);
     }
 
     #[test]

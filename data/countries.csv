@@ -1,0 +1,13 @@
+code,name,region,regulator,reference_url,notes
+CA,Canada,2,"Innovation, Science and Economic Development Canada (ISED)",https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/spectrum-allocation/canadian-table-frequency-allocations-sf10759,"Region 2 edges: 40 m to 7.3 MHz, 80 m 3.5-4.0 MHz, 2 m 144-148 MHz, 70 cm 430-450 MHz. CHU time signal retired 2026-06-22; WWV/WWVB remain the receivable time stations."
+US,United States of America,2,Federal Communications Commission (FCC),https://www.fcc.gov/sites/default/files/fcctable.pdf,"Region 2 edges like Canada; 60 m is channelized, 1.25 m (222-225 MHz) is a North American band. WWV/WWVB/WWVH time stations."
+MX,Mexico,2,Instituto Federal de Telecomunicaciones (IFT),https://www.ift.org.mx/,"Region 2 baseline allocations; amateur band edges broadly follow the Region 2 plan."
+GB,United Kingdom,1,Ofcom,https://www.ofcom.org.uk/,"Region 1 edges: 40 m 7.0-7.2 MHz, 80 m 3.5-3.8 MHz, 2 m 144-146 MHz, 70 cm 430-440 MHz. Longwave broadcast and 433 MHz ISM in use."
+DE,Germany,1,Bundesnetzagentur (BNetzA),https://www.bundesnetzagentur.de/,"CEPT/Region 1 edges: 40 m 7.0-7.2 MHz, 2 m 144-146 MHz, 70 cm 430-440 MHz. DCF77 time signal transmits from Mainflingen."
+FR,France,1,Agence nationale des frequences (ANFR),https://www.anfr.fr/,"CEPT/Region 1 edges: 40 m 7.0-7.2 MHz, 2 m 144-146 MHz, 70 cm 430-440 MHz."
+ZA,South Africa,1,Independent Communications Authority of South Africa (ICASA),https://www.icasa.org.za/,"Region 1 (southern hemisphere): 40 m 7.0-7.2 MHz, 2 m 144-146 MHz, 70 cm 430-440 MHz."
+BR,Brazil,2,Agencia Nacional de Telecomunicacoes (Anatel),https://www.gov.br/anatel/,"Region 2 baseline allocations in the southern hemisphere; propagation seasons invert relative to Canada."
+JP,Japan,3,Ministry of Internal Affairs and Communications (MIC),https://www.tele.soumu.go.jp/e/,"Region 3 edges: 40 m 7.0-7.2 MHz, 2 m 144-146 MHz, 70 cm 430-440 MHz; 80 m is segmented. JJY time signal on 40/60 kHz."
+AU,Australia,3,Australian Communications and Media Authority (ACMA),https://www.acma.gov.au/,"Region 3 but generous VHF/UHF: 2 m 144-148 MHz, 70 cm 430-450 MHz, 40 m 7.0-7.3 MHz."
+IN,India,3,Wireless Planning and Coordination Wing (WPC),,"Region 3 baseline; amateur allocations vary from the regional plan in places — check the national table."
+CN,China,3,Ministry of Industry and Information Technology (MIIT),,"Region 3 edges: 40 m 7.0-7.2 MHz, 2 m 144-146 MHz, 70 cm 430-440 MHz. BPM time signal."
