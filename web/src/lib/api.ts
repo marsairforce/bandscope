@@ -51,6 +51,35 @@ export interface NotableFrequency {
 	deleted: number;
 }
 
+export interface Mode {
+	id: number;
+	slug: string;
+	name: string;
+	abbreviation: string;
+	category: string;
+	bandwidth: string;
+	where_used: string;
+	description: string;
+	demodulator: string;
+	notes: string;
+	source: string;
+	locked: number;
+	deleted: number;
+}
+
+export interface ExternalReference {
+	id: number;
+	slug: string;
+	title: string;
+	publisher: string;
+	url: string;
+	authority: string;
+	last_checked: string;
+	source: string;
+	locked: number;
+	deleted: number;
+}
+
 export type NotableInput = Omit<NotableFrequency, 'id' | 'source' | 'locked' | 'deleted'>;
 
 export interface CollectionStatus {
@@ -129,6 +158,8 @@ export const fetchReceivers = () => getJson<Receiver[]>('/api/receivers');
 export const fetchShortwaveBands = () => getJson<ShortwaveBand[]>('/api/shortwave-bands');
 export const fetchNotable = (includeDeleted = false) =>
 	getJson<NotableFrequency[]>(`/api/notable${includeDeleted ? '?include_deleted=1' : ''}`);
+export const fetchModes = () => getJson<Mode[]>('/api/modes');
+export const fetchReferences = () => getJson<ExternalReference[]>('/api/references');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
 
 export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<LogEntry[]> {

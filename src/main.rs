@@ -83,6 +83,37 @@ struct NotableFrequency {
     deleted: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct Mode {
+    id: i64,
+    slug: String,
+    name: String,
+    abbreviation: String,
+    category: String,
+    bandwidth: String,
+    where_used: String,
+    description: String,
+    demodulator: String,
+    notes: String,
+    source: String,
+    locked: i64,
+    deleted: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+struct ExternalReference {
+    id: i64,
+    slug: String,
+    title: String,
+    publisher: String,
+    url: String,
+    authority: String,
+    last_checked: String,
+    source: String,
+    locked: i64,
+    deleted: i64,
+}
+
 #[derive(Debug, Deserialize)]
 struct NotableInput {
     #[serde(default)]
@@ -217,6 +248,29 @@ async fn list_shortwave_bands(
     let rows = sqlx::query_as::<_, ShortwaveBand>(
         "SELECT id, name, freq_low_hz, freq_high_hz, mode, note, source, deleted \
          FROM shortwave_bands WHERE deleted = 0 ORDER BY freq_low_hz",
+    )
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn list_modes(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Mode>>> {
+    let rows = sqlx::query_as::<_, Mode>(
+        "SELECT id, slug, name, abbreviation, category, bandwidth, where_used, description, \
+         demodulator, notes, source, locked, deleted FROM modes WHERE deleted = 0 \
+         ORDER BY category, abbreviation",
+    )
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn list_references(
+    State(pool): State<SqlitePool>,
+) -> ApiResult<Json<Vec<ExternalReference>>> {
+    let rows = sqlx::query_as::<_, ExternalReference>(
+        "SELECT id, slug, title, publisher, url, authority, last_checked, source, locked, deleted \
+         FROM external_references WHERE deleted = 0 ORDER BY slug",
     )
     .fetch_all(&pool)
     .await?;
@@ -796,6 +850,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/allocations", get(list_allocations))
         .route("/api/receivers", get(list_receivers))
         .route("/api/shortwave-bands", get(list_shortwave_bands))
+        .route("/api/modes", get(list_modes))
+        .route("/api/references", get(list_references))
         .route("/api/notable", get(list_notable).post(create_notable))
         .route(
             "/api/notable/{slug}",
@@ -945,7 +1001,7 @@ mod tests {
 
         // First run loads everything.
         let loaded = overlay::seed_if_empty(&pool, &dir).await.unwrap();
-        assert_eq!(loaded.len(), 4);
+        assert_eq!(loaded.len(), 6);
         let rows = overlay::read_db_rows(&pool, notable).await.unwrap();
         assert_eq!(rows.len(), 34);
 
@@ -991,6 +1047,22 @@ mod tests {
         assert_eq!(rows.len(), 33);
         assert!(rows.iter().all(|r| r["_source"] == "seed" && r["_deleted"] == "0"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn modes_and_references_seed_sane() {
+        let mode_def = overlay::collection("modes").unwrap();
+        let modes = overlay::parse_csv(mode_def.embedded, mode_def).unwrap();
+        assert!(modes.len() >= 20);
+        for m in &modes {
+            assert!(["voice", "cw", "digital", "data"].contains(&m["category"].as_str()), "{}", m["slug"]);
+            assert!(!m["description"].is_empty() && !m["demodulator"].is_empty(), "{}", m["slug"]);
+        }
+        assert!(modes.iter().any(|m| m["slug"] == "ft8"));
+        let ref_def = overlay::collection("references").unwrap();
+        let refs = overlay::parse_csv(ref_def.embedded, ref_def).unwrap();
+        assert_eq!(refs.len(), 4);
+        assert!(refs.iter().all(|r| r["url"].starts_with("https://")));
     }
 
     #[test]

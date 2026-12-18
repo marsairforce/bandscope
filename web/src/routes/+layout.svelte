@@ -8,8 +8,10 @@
 	const nav = [
 		{ href: '/', label: 'Spectrum Explorer' },
 		{ href: '/guide', label: 'Shortwave Guide' },
-		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/bands', label: 'Band Reference' },
+		{ href: '/modes', label: 'Modes' },
+		{ href: '/regions', label: 'Regions' },
+		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/settings', label: 'Settings' }
 	];
 

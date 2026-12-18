@@ -97,3 +97,28 @@ migration 002, before the Settings UI in 003). Periodic Lab molecules
 and DB (`deleted` column); Periodic Lab has no deletion story yet for
 curated rows — additive-only seeding. When Periodic Lab gains CRUD, the
 overlay tombstone is the candidate pattern to adopt.
+
+## 2026-12-18 — Cross-linked reference pages (deep-link junctions)
+
+**Pattern.** Reference pages are junctions, not dead ends: every row
+links each of its facts to the page that explains it. In Bandscope's
+Band Reference, a frequency range opens the Spectrum Explorer zoomed to
+that range (`/?freq=&low=&high=`), a mode chip opens the Modes page at
+its anchor (`/modes#ft8`, scroll + highlight), and a region badge opens
+the ITU Regions map highlighted (`/regions?region=2`). The link scheme
+is designed before the pages multiply, labels in data map to slugs
+through one small table (`web/src/lib/links.ts`), and unmapped labels
+render as plain chips rather than broken links.
+
+**Where used.** Bandscope `feat/modes-regions` (Band Reference ↔
+Explorer/Modes/Regions, Guide notable modes → Modes). Periodic Lab has
+the same instinct: glossary term links across the site, element pages
+linking containing molecules/materials, `/compare?a=&b=`.
+
+**Divergence.** Bandscope links encode continuous view state (frequency
+window) and categorical selection (region number, mode anchor);
+Periodic Lab links encode entity identity. Both treat the URL as the
+cheapest inter-page API. Map rendering diverges from Periodic Lab's
+3D viewers: Bandscope bundles simplified geometry and renders inline
+SVG with no tiles/CDN, because offline bootstrap is a stated value —
+schematic-but-labelled beats precise-but-remote.

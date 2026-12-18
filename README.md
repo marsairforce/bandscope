@@ -16,6 +16,8 @@ SQLite for now; PostgreSQL later (see below).
 Recurring design patterns across this and sibling apps are recorded in
 [PATTERNS.md](PATTERNS.md).
 
+![Bandscope ITU Regions page: dark mission-control world map with Region 2 (the Americas, Canada labelled) highlighted in cyan, Regions 1 and 3 dimmed](docs/screenshot-regions.png)
+
 ## Prerequisites
 
 - Rust (edition 2024 toolchain) and Node.js 20+
@@ -39,7 +41,7 @@ Recurring design patterns across this and sibling apps are recorded in
 
 On first run (empty tables) this migrates the database and loads the
 curated collections — allocations, SDR receiver presets, shortwave meter
-bands, notable frequencies — from seed CSVs in `data/`, merged with any
+bands, notable frequencies, modes, external references — from seed CSVs in `data/`, merged with any
 gitignored `*-user.csv` overlay files. After that the database is the
 working store: startup does **not** reload seed data, and edits do not
 write files. Moving data between files and database is deliberate, via
@@ -74,8 +76,20 @@ Your logbook rows are never touched by seeding.
   where, propagation basics, antenna notes.
 - `/logbook` **Station Logbook** — search/filter your entries, edit or
   delete them, export CSV or ADIF.
-- `/bands` **Band Reference** — the full allocation list grouped by lane,
-  searchable.
+- `/bands` **Band Reference** — ITU classification table (ELF–UHF),
+  amateur allocations with common modes, the full allocation list grouped
+  by lane (searchable), and SDR coverage cards. Every row is a junction:
+  range → Spectrum Explorer zoomed there, mode chips → `/modes#<slug>`,
+  region badge → `/regions?region=N` highlighted.
+- `/modes` **Modes** — what CW, SSB/USB/LSB, AM, FM, FT8, WSPR, SSTV,
+  APRS, NAVTEX, LoRa and friends actually are: bandwidth, where used, how
+  they sound/work, and the SDR demodulator setting. Deep-linkable anchors
+  (`/modes#ft8`) scroll and highlight.
+- `/regions` **ITU Regions** — dark wall map of Regions 1/2/3 (schematic
+  boundaries clipped to bundled Natural Earth 110m land outlines, no external tiles,
+  works offline), click to highlight, `?region=2` deep link, allocation
+  differences per region, and the canonical references (ISED Canadian
+  Table, ITU Radio Regulations Article 5, RAC band plan, FCC table).
 - `/settings` **Settings** — data collections overview (row counts, origin,
   dirty state vs files), notable-frequency CRUD, Reload seed data with
   diff preview, Export overlay/seed, and destructive Reset.
@@ -88,6 +102,8 @@ Your logbook rows are never touched by seeding.
 | `GET /api/allocations` | curated allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region) |
 | `GET /api/receivers` | SDR coverage presets (name, notes, ranges) |
 | `GET /api/shortwave-bands` | broadcast meter bands for the guide tiles (name, freq range, mode, propagation note) |
+| `GET /api/modes` | mode reference (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes) |
+| `GET /api/references` | canonical external references (slug, title, publisher, url, authority, last_checked) |
 | `GET /api/notable[?include_deleted=1]` | notable listening frequencies (slug, name, freq_hz, mode, category, location, description, schedule, source, locked, deleted) |
 | `POST /api/notable` | create a user-layer notable frequency (slug auto-generated if omitted) |
 | `PUT /api/notable/{slug}` | edit (copy-on-write: origin becomes `user`; slug immutable) |
@@ -152,7 +168,7 @@ Invalid values are ignored or clamped.
 ## Data lifecycle (overlay model)
 
 Curated collections — `allocations`, `receivers`, `shortwave_bands`,
-`notable` — are seed CSVs in git (`data/<collection>.csv`) plus an
+`notable`, `modes`, `references` — are seed CSVs in git (`data/<collection>.csv`) plus an
 optional user overlay (`data/<collection>-user.csv`, gitignored, may
 not exist). Think union filesystem with copy-on-write:
 
@@ -239,3 +255,20 @@ docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to 
 - Receiver control integration (rigctld / SDR software links) so clicking
   the spectrum tunes real hardware.
 - PostgreSQL support when the logbook outgrows SQLite (it won't soon).
+
+## Modes, regions, and references data
+
+- Modes are hand-curated in `data/modes.csv` (27 entries) in plain
+  language for a learner: bandwidth, where used, how it sounds/works, and
+  the SDR demodulator setting. The SSB convention is stated wherever it
+  matters: LSB below 10 MHz, USB at/above, 60 m and FT8/WSPR always USB.
+- The Regions map bundles Natural Earth 1:110m land polygons (public
+  domain, via world-atlas; ~52 KB converted SVG path in
+  `web/src/lib/world.ts`, Antarctica dropped) with approximate ITU region
+  overlays clipped to land, rendered as inline SVG — no map tiles or CDN,
+  so it works offline. Region boundaries are schematic; the legal
+  definitions are ITU Radio Regulations Article 5. Canada is Region 2.
+- Canonical references live in `data/references.csv` (ISED Canadian Table
+  of Frequency Allocations, ITU Radio Regulations Article 5, RAC 0–30 MHz
+  Band Plan, FCC Online Table), each with publisher, what it is
+  authoritative for, and a last-checked date.

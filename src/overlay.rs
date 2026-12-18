@@ -85,6 +85,34 @@ pub const COLLECTIONS: &[CollectionDef] = &[
         ],
         embedded: include_str!("../data/notable.csv"),
     },
+    CollectionDef {
+        name: "modes",
+        table: "modes",
+        file: "modes.csv",
+        key: "slug",
+        sort_column: "slug",
+        columns: &[
+            "slug",
+            "name",
+            "abbreviation",
+            "category",
+            "bandwidth",
+            "where_used",
+            "description",
+            "demodulator",
+            "notes",
+        ],
+        embedded: include_str!("../data/modes.csv"),
+    },
+    CollectionDef {
+        name: "references",
+        table: "external_references",
+        file: "references.csv",
+        key: "slug",
+        sort_column: "slug",
+        columns: &["slug", "title", "publisher", "url", "authority", "last_checked"],
+        embedded: include_str!("../data/references.csv"),
+    },
 ];
 
 pub fn collection(name: &str) -> Option<&'static CollectionDef> {
@@ -481,6 +509,35 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
                 ]));
             }
         }
+        "modes" => {
+            let db = sqlx::query_as::<_, (String, String, String, String, String, String, String, String, String, String, i64, i64)>(
+                "SELECT slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes, source, locked, deleted FROM modes",
+            ).fetch_all(pool).await?;
+            for (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes, source, locked, deleted) in db {
+                rows.push(BTreeMap::from([
+                    ("slug".into(), slug), ("name".into(), name),
+                    ("abbreviation".into(), abbreviation), ("category".into(), category),
+                    ("bandwidth".into(), bandwidth), ("where_used".into(), where_used),
+                    ("description".into(), description), ("demodulator".into(), demodulator),
+                    ("notes".into(), notes), ("_source".into(), source),
+                    ("_locked".into(), locked.to_string()), ("_deleted".into(), deleted.to_string()),
+                ]));
+            }
+        }
+        "references" => {
+            let db = sqlx::query_as::<_, (String, String, String, String, String, String, String, i64, i64)>(
+                "SELECT slug, title, publisher, url, authority, last_checked, source, locked, deleted FROM external_references",
+            ).fetch_all(pool).await?;
+            for (slug, title, publisher, url, authority, last_checked, source, locked, deleted) in db {
+                rows.push(BTreeMap::from([
+                    ("slug".into(), slug), ("title".into(), title),
+                    ("publisher".into(), publisher), ("url".into(), url),
+                    ("authority".into(), authority), ("last_checked".into(), last_checked),
+                    ("_source".into(), source), ("_locked".into(), locked.to_string()),
+                    ("_deleted".into(), deleted.to_string()),
+                ]));
+            }
+        }
         other => bail!("unknown collection {other}"),
     }
     Ok(sorted_rows(
@@ -526,6 +583,21 @@ pub async fn replace_db_rows(
                     .bind(get(row, "slug")).bind(get(row, "name")).bind(get_f64(row, "freq_hz"))
                     .bind(get(row, "mode")).bind(get(row, "category")).bind(get(row, "location"))
                     .bind(get(row, "description")).bind(get(row, "schedule"))
+                    .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
+            }
+            "modes" => {
+                let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
+                sqlx::query("INSERT INTO modes (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(get(row, "slug")).bind(get(row, "name")).bind(get(row, "abbreviation"))
+                    .bind(get(row, "category")).bind(get(row, "bandwidth")).bind(get(row, "where_used"))
+                    .bind(get(row, "description")).bind(get(row, "demodulator")).bind(get(row, "notes"))
+                    .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
+            }
+            "references" => {
+                let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
+                sqlx::query("INSERT INTO external_references (slug, title, publisher, url, authority, last_checked, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    .bind(get(row, "slug")).bind(get(row, "title")).bind(get(row, "publisher"))
+                    .bind(get(row, "url")).bind(get(row, "authority")).bind(get(row, "last_checked"))
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             other => bail!("unknown collection {other}"),
