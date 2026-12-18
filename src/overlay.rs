@@ -65,7 +65,16 @@ pub const COLLECTIONS: &[CollectionDef] = &[
         file: "shortwave_bands.csv",
         key: "name",
         sort_column: "freq_low_hz",
-        columns: &["name", "freq_low_hz", "freq_high_hz", "mode", "note"],
+        columns: &[
+            "name",
+            "freq_low_hz",
+            "freq_high_hz",
+            "mode",
+            "note",
+            "day_rating",
+            "night_rating",
+            "propagation_note",
+        ],
         embedded: include_str!("../data/shortwave_bands.csv"),
     },
     CollectionDef {
@@ -542,14 +551,17 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
             }
         }
         "shortwave_bands" => {
-            let db = sqlx::query_as::<_, (String, f64, f64, String, String, String, i64)>(
-                "SELECT name, freq_low_hz, freq_high_hz, mode, note, source, deleted FROM shortwave_bands",
+            let db = sqlx::query_as::<_, (String, f64, f64, String, String, String, String, String, String, i64)>(
+                "SELECT name, freq_low_hz, freq_high_hz, mode, note, day_rating, night_rating, propagation_note, source, deleted FROM shortwave_bands",
             ).fetch_all(pool).await?;
-            for (name, lo, hi, mode, note, source, deleted) in db {
+            for (name, lo, hi, mode, note, day_rating, night_rating, propagation_note, source, deleted) in db {
                 rows.push(BTreeMap::from([
                     ("name".into(), name), ("freq_low_hz".into(), format_num(lo)),
                     ("freq_high_hz".into(), format_num(hi)), ("mode".into(), mode),
-                    ("note".into(), note), ("_source".into(), source),
+                    ("note".into(), note), ("day_rating".into(), day_rating),
+                    ("night_rating".into(), night_rating),
+                    ("propagation_note".into(), propagation_note),
+                    ("_source".into(), source),
                     ("_deleted".into(), deleted.to_string()),
                 ]));
             }
@@ -703,9 +715,15 @@ pub async fn replace_db_rows(
                     .bind(source).bind(deleted).execute(&mut *tx).await?;
             }
             "shortwave_bands" => {
-                sqlx::query("INSERT INTO shortwave_bands (name, freq_low_hz, freq_high_hz, mode, note, source, deleted) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                let rating = |col: &str| {
+                    let v = get(row, col).trim();
+                    if ["poor", "fair", "good", "excellent"].contains(&v) { v } else { "fair" }
+                };
+                sqlx::query("INSERT INTO shortwave_bands (name, freq_low_hz, freq_high_hz, mode, note, day_rating, night_rating, propagation_note, source, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                     .bind(get(row, "name")).bind(get_f64(row, "freq_low_hz"))
                     .bind(get_f64(row, "freq_high_hz")).bind(get(row, "mode")).bind(get(row, "note"))
+                    .bind(rating("day_rating")).bind(rating("night_rating"))
+                    .bind(get(row, "propagation_note"))
                     .bind(source).bind(deleted).execute(&mut *tx).await?;
             }
             "notable" => {

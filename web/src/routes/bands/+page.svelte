@@ -78,7 +78,9 @@
 	Every row is a junction: the <strong>range</strong> opens the Spectrum Explorer zoomed there,
 	<strong>mode chips</strong> open the Modes page, and the <strong>region badge</strong> opens the
 	ITU Regions map highlighted. Canadian / Region 2 edges where they differ; anything approximate
-	says so.
+	says so. For which bands are likely open right now — day/night ratings, greyline, sunspots and
+	space weather — see <a href="/guide#propagation">Propagation &amp; space weather</a> in the
+	Shortwave Guide.
 </p>
 
 {#if error}<p class="error">{error}</p>{/if}

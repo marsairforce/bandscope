@@ -24,6 +24,8 @@ export interface Receiver {
 	ranges: ReceiverRange[];
 }
 
+export type BandRating = 'poor' | 'fair' | 'good' | 'excellent';
+
 export interface ShortwaveBand {
 	id: number;
 	name: string;
@@ -31,6 +33,50 @@ export interface ShortwaveBand {
 	freq_high_hz: number;
 	mode: string;
 	note: string;
+	day_rating: BandRating;
+	night_rating: BandRating;
+	propagation_note: string;
+}
+
+export interface SunspotMonth {
+	year: number;
+	month: number;
+	value: number;
+	definitive: boolean;
+}
+
+export interface CurrentConditions {
+	sfi: number | null;
+	sfi_time: string | null;
+	sunspot_number: number | null;
+	sunspot_month: string | null;
+	kp: number | null;
+	kp_time: string | null;
+	a_index: number | null;
+	a_time: string | null;
+	interpretation: string[];
+}
+
+export interface PropagationReport {
+	sunspots: SunspotMonth[];
+	sunspot_source: string;
+	current: CurrentConditions | null;
+	fetched_at_unix: number | null;
+	stale: boolean;
+	error: string | null;
+}
+
+export interface SolarState {
+	at_unix: number;
+	latitude: number;
+	longitude: number;
+	elevation_deg: number;
+	azimuth_deg: number;
+	phase: 'day' | 'night' | 'greyline';
+	is_day: boolean;
+	greyline: boolean;
+	sunrise_unix: number | null;
+	sunset_unix: number | null;
 }
 
 export type NotableCategory = 'amateur' | 'time_space' | 'aviation_marine' | 'utility';
@@ -288,6 +334,9 @@ async function getJson<T>(url: string): Promise<T> {
 export const fetchAllocations = () => getJson<Allocation[]>('/api/allocations');
 export const fetchReceivers = () => getJson<Receiver[]>('/api/receivers');
 export const fetchShortwaveBands = () => getJson<ShortwaveBand[]>('/api/shortwave-bands');
+export const fetchPropagation = () => getJson<PropagationReport>('/api/propagation');
+export const fetchSolar = (latitude: number, longitude: number) =>
+	getJson<SolarState>(`/api/propagation/solar?latitude=${latitude}&longitude=${longitude}`);
 export const fetchNotable = (includeDeleted = false) =>
 	getJson<NotableFrequency[]>(`/api/notable${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchGlossary = (includeDeleted = false) =>
