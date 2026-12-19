@@ -149,8 +149,8 @@ session also works (you act as yourself; no `api` role needed).
 CRUD with pagination and `from`/`to`/`band`/`mode`/`q` filters,
 ADIF/CSV export, ADIF import deduped on callsign+datetime+band+mode
 with an imported/skipped/errors report, 120 requests/minute per
-key (429 + `Retry-After` beyond it). Club logbooks are not in the
-API yet. **In standalone mode the API is open**, like the rest of
+key and per client IP (429 + `Retry-After` beyond it). Club
+logbooks are not in the API yet. **In standalone mode the API is open**, like the rest of
 standalone — fine on a LAN, do not expose it to the internet.
 
 ## Pages

@@ -410,8 +410,17 @@ per request. A session cookie also works on the same endpoints
 bearer requests skip CSRF because a key is not ambient authority.
 Classification in the auth middleware marks `/api/v1/` handler-
 enforced (it cannot introspect), and a fixed-window limiter
-(120/min per key/user/IP, 429 + Retry-After) runs *before*
-introspection so bad-key floods cannot make the app hammer Janus.
+(120/min, 429 + Retry-After) runs *before* introspection. Bearer
+requests draw on both a per-key bucket and a per-client-IP bucket
+(X-Real-IP, else the last X-Forwarded-For hop nginx appended,
+else the TCP peer): a per-key bucket alone lets rotating bad keys
+amplify into Janus, which is the flood that matters. Session
+requests limit per user, anonymous per IP. The CSRF exemption for
+bearer keys applies only to `/api/v1/` with a non-empty token —
+a stray Authorization header must not disarm CSRF on cookie-
+authenticated writes elsewhere. Janus server-to-server calls use
+one shared HTTP client with a 5 s timeout, so a blackholed
+internal URL yields the documented 502 instead of hanging.
 Standalone mode leaves the API open like everything else
 standalone, and says so loudly in the docs. ADIF import dedupes on
 callsign+datetime+band+mode and reports imported/skipped/errors

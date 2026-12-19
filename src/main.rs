@@ -2511,7 +2511,9 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     println!("bandscope api listening on http://{bind_addr}");
-    axum::serve(listener, app).await?;
+    // ConnectInfo gives handlers the TCP peer (rate-limit fallback
+    // when no proxy headers are present; see logbook_api::client_ip).
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
@@ -3232,8 +3234,32 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            call(&app, "POST", "/api/log", Some(&reader), true, Some(new_entry)).await.0,
+            call(&app, "POST", "/api/log", Some(&reader), true, Some(new_entry.clone())).await.0,
             StatusCode::CREATED
+        );
+        // A stray bearer header must not disarm CSRF outside /api/v1/:
+        // cookie-authenticated write, no CSRF header, junk bearer.
+        assert_eq!(
+            call_raw(&app, "POST", "/api/log", Some(&reader), false,
+                     Some(&[("authorization", "Bearer junk")]),
+                     Some(new_entry.to_string()), true).await.0,
+            StatusCode::FORBIDDEN
+        );
+        // On /api/v1/ a non-empty bearer does skip CSRF (handler
+        // authenticates the key; a non-janus_ key 401s without any
+        // introspection call), while an empty bearer falls back to
+        // the session and CSRF applies again.
+        assert_eq!(
+            call_raw(&app, "POST", "/api/v1/logbook", Some(&reader), false,
+                     Some(&[("authorization", "Bearer junk")]),
+                     Some(new_entry.to_string()), true).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call_raw(&app, "POST", "/api/v1/logbook", Some(&reader), false,
+                     Some(&[("authorization", "Bearer ")]),
+                     Some(new_entry.to_string()), true).await.0,
+            StatusCode::FORBIDDEN
         );
         assert_eq!(
             call(&app, "POST", "/api/glossary", Some(&reader), true, Some(serde_json::json!({"slug":"x","term":"X","definition":"y"}))).await.0,

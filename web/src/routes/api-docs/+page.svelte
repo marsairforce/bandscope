@@ -162,7 +162,7 @@ curl -X POST -H "Authorization: Bearer janus_YOUR_KEY" \\
 			<span class="mono">TIME_ON</span> may be HHMM or HHMMSS; <span class="mono">GRIDSQUARE</span>
 			becomes coordinates.
 		</li>
-		<li>Rate limit: 120 requests/minute per API key (per user/IP for sessions). Beyond that: 429 with <span class="mono">Retry-After: 60</span>.</li>
+		<li>Rate limit: 120 requests/minute per API key and per client IP (per user for sessions). Beyond that: 429 with <span class="mono">Retry-After: 60</span>.</li>
 		<li>Personal logbook only — club entries never appear here, and import never creates club entries.</li>
 	</ul>
 </section>

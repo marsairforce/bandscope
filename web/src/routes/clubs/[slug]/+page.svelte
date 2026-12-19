@@ -31,7 +31,7 @@
 	let editWebsite = $state('');
 	let showEdit = $state(false);
 	let pickerUsers = $state<ClubUser[]>([]);
-	let pickerUsername = $state('');
+	let pickerSub = $state('');
 	let pickerSince = $state('');
 
 	const me = $derived(currentUser());
@@ -99,12 +99,14 @@
 
 	async function submitAddMember(event: SubmitEvent) {
 		event.preventDefault();
-		if (!pickerUsername) return;
+		if (!pickerSub) return;
+		const chosen = nonMembers.find((u) => u.sub === pickerSub);
+		const label = chosen ? memberLabel(chosen) : 'Member';
 		await run(
-			() => addClubMember(slug, pickerUsername, pickerSince || undefined),
-			`${pickerUsername} added.`
+			() => addClubMember(slug, pickerSub, pickerSince || undefined),
+			`${label} added.`
 		);
-		pickerUsername = '';
+		pickerSub = '';
 		pickerSince = '';
 		pickerUsers = await fetchClubUsers().catch(() => pickerUsers);
 	}
@@ -305,10 +307,10 @@
 			<form onsubmit={submitAddMember} class="join-form">
 				<div class="grow">
 					<label for="picker">User</label>
-					<select id="picker" bind:value={pickerUsername} required>
+					<select id="picker" bind:value={pickerSub} required>
 						<option value="">Choose a user…</option>
 						{#each nonMembers as u (u.sub)}
-							<option value={u.username}>{u.display_name || u.username} (@{u.username})</option>
+							<option value={u.sub}>{u.display_name || u.username} (@{u.username})</option>
 						{/each}
 					</select>
 				</div>
@@ -316,7 +318,7 @@
 					<label for="picker-since">Member since (optional)</label>
 					<input id="picker-since" type="date" bind:value={pickerSince} />
 				</div>
-				<button type="submit" class="primary" disabled={busy || !pickerUsername}>Add member</button>
+				<button type="submit" class="primary" disabled={busy || !pickerSub}>Add member</button>
 			</form>
 
 			<h3>Club info</h3>

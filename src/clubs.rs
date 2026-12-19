@@ -680,6 +680,7 @@ async fn add_member(
         }
         _ => today_utc(),
     };
+    let t = crate::auth::now();
     sqlx::query(
         "INSERT INTO club_members (club_id, user_sub, role, status, member_since, \
          share_logbook, joined_at) VALUES (?, ?, 'member', 'active', ?, 0, ?)",
@@ -687,7 +688,21 @@ async fn add_member(
     .bind(club.id)
     .bind(&target_sub)
     .bind(&member_since)
-    .bind(crate::auth::now())
+    .bind(t)
+    .execute(&state.pool)
+    .await?;
+    // A direct add supersedes any pending join request from this
+    // user: mark it approved (same end state as the approve path,
+    // with the owner as decider) instead of leaving a pending ghost
+    // in the owner's list that would also block them asking again
+    // if they are later removed.
+    sqlx::query(
+        "UPDATE club_join_requests SET status = 'approved', decided_at = ?,          decided_by = ? WHERE club_id = ? AND user_sub = ? AND status = 'pending'",
+    )
+    .bind(t)
+    .bind(&user.sub)
+    .bind(club.id)
+    .bind(&target_sub)
     .execute(&state.pool)
     .await?;
     Ok((
@@ -1249,8 +1264,8 @@ mod tests {
         let (status, body) = call(&app, "GET", "/api/log", Some(&member), false, None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("VE3MEM"), "{body}");
-        // Reactivate, then owner adds reader directly via picker
-        // username, removes them; owner cannot leave/be removed.
+        // Reactivate, then owner adds reader directly via the picker,
+        // removes them; owner cannot leave/be removed.
         assert_eq!(call(&app, "PUT", &format!("/api/clubs/{slug}/members/member-sub"),
                         Some(&owner), true,
                         Some(serde_json::json!({"status":"active"}))).await.0,
@@ -1258,11 +1273,27 @@ mod tests {
         let (status, body) = call(&app, "GET", "/api/club-users", Some(&owner), false, None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("reader-sub"), "{body}");
-        assert_eq!(call(&app, "POST", &format!("/api/clubs/{slug}/members"),
+        // Reader still has the pending "again" request from above.
+        // The picker sends user_sub (not username), and a direct add
+        // clears that pending request instead of leaving a ghost.
+        let (status, body) = call(&app, "POST", &format!("/api/clubs/{slug}/members"),
                         Some(&owner), true,
-                        Some(serde_json::json!({"username":"reader-sub"}))).await.0,
-                   StatusCode::CREATED);
+                        Some(serde_json::json!({"user_sub":"reader-sub"}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert!(!body.contains("again"), "pending request not cleared: {body}");
+        assert!(body.contains("\"join_requests\":[]"), "{body}");
         assert_eq!(call(&app, "DELETE", &format!("/api/clubs/{slug}/members/reader-sub"),
+                        Some(&owner), true, None).await.0, StatusCode::OK);
+        // Removed again, reader may ask again — no stale pending
+        // request blocks them (it would 409 if the add had not
+        // cleared it). Owner declines to leave state tidy.
+        let (status, body) = call(&app, "POST", &format!("/api/clubs/{slug}/join-requests"),
+            Some(&reader), true, Some(serde_json::json!({"message":"third time"}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let req_id: i64 = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_i64().unwrap();
+        assert_eq!(call(&app, "POST",
+                        &format!("/api/clubs/{slug}/join-requests/{req_id}/decline"),
                         Some(&owner), true, None).await.0, StatusCode::OK);
         assert_eq!(call(&app, "GET", &format!("/api/clubs/{slug}/log"),
                         Some(&reader), false, None).await.0, StatusCode::NOT_FOUND);

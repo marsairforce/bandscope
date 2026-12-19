@@ -18,8 +18,11 @@
 //! NULL`). Club logbooks are not in the API yet — a club key would be
 //! a different credential story, designed later if wanted.
 //!
-//! Rate limit: 120 requests/minute fixed window per API key (or per
-//! user/IP for session/anonymous), 429 + `Retry-After: 60` beyond it.
+//! Rate limit: 120 requests/minute fixed window, 429 +
+//! `Retry-After: 60` beyond it. Bearer requests are limited per API
+//! key *and* per client IP (both checked before introspection, so
+//! rotating bad keys from one address cannot amplify into Janus);
+//! session requests per user, anonymous per client IP.
 //! Introspection results are cached 60 s (see auth.rs), so a revoked
 //! key may work for up to a minute — documented, deliberate.
 
@@ -31,13 +34,14 @@ use crate::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::net::SocketAddr;
 
 pub(crate) const RATE_LIMIT_PER_MINUTE: i64 = 120;
 
@@ -49,12 +53,49 @@ struct Caller {
     user: CurrentUser,
 }
 
+/// Trustworthy client IP for rate limiting. Behind the bundled
+/// nginx, `X-Real-IP` is overwritten with `$remote_addr` and
+/// `X-Forwarded-For` gets the real address *appended*
+/// (`$proxy_add_x_forwarded_for`), so the last XFF hop is nginx's
+/// word and earlier hops are client-supplied decoration. Prefer
+/// X-Real-IP, else that last hop, else the TCP peer, else
+/// "unknown" (tests / no connect info). Header values that do not
+/// parse as an IP are ignored rather than used as bucket keys an
+/// attacker could rotate at will.
+// Handlers take the peer as Option<Extension<ConnectInfo<..>>>:
+// axum 0.8 has no optional ConnectInfo extractor, and oneshot tests
+// (and any non-connect-info serving) must still work.
+fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    let header_ip = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| v.parse::<std::net::IpAddr>().is_ok())
+            .map(str::to_string)
+    };
+    if let Some(ip) = header_ip("x-real-ip") {
+        return ip;
+    }
+    if let Some(last_hop) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').map(str::trim).find(|hop| !hop.is_empty()))
+        .filter(|hop| hop.parse::<std::net::IpAddr>().is_ok())
+    {
+        return last_hop.to_string();
+    }
+    peer.map(|addr| addr.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
 /// Resolve who is calling and whether they may do this. `write`
 /// distinguishes GET (read scope) from mutations (write scope) for
 /// API keys; session users always read/write their own log.
 async fn caller(
     state: &AuthState,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
     session_user: Option<CurrentUser>,
     write: bool,
 ) -> Result<Caller, Response> {
@@ -66,29 +107,44 @@ async fn caller(
         .filter(|s| !s.is_empty());
 
     // Rate-limit before introspection so a flood of bad keys cannot
-    // make us hammer Janus. Key material itself is never stored —
-    // only its hash, same as the introspection cache.
-    let limit_key = if let Some(key) = &bearer {
-        format!("key:{}", crate::auth::hash_token(key))
-    } else if let Some(u) = &session_user {
-        format!("sub:{}", u.sub)
-    } else {
-        let ip = headers
-            .get("x-forwarded-for")
-            .or_else(|| headers.get("x-real-ip"))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("unknown");
-        format!("ip:{ip}")
-    };
-    if !state.rate_limit_ok(&limit_key, RATE_LIMIT_PER_MINUTE) {
-        return Err((
+    // make us hammer Janus. A per-key bucket alone does not do
+    // that: rotating keys each get a fresh bucket, so bearer
+    // requests also draw on a per-client-IP bucket, checked first.
+    // The per-key bucket stays for one key used from many addresses.
+    // Key material itself is never stored — only its hash, same as
+    // the introspection cache.
+    let too_many = || {
+        (
             StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, "60")],
             Json(serde_json::json!({
                 "error": format!("rate limit exceeded ({RATE_LIMIT_PER_MINUTE}/minute)")
             })),
         )
-            .into_response());
+            .into_response()
+    };
+    if let Some(key) = &bearer {
+        if !state.rate_limit_ok(
+            &format!("ip:{}", client_ip(headers, peer)),
+            RATE_LIMIT_PER_MINUTE,
+        ) {
+            return Err(too_many());
+        }
+        if !state.rate_limit_ok(
+            &format!("key:{}", crate::auth::hash_token(key)),
+            RATE_LIMIT_PER_MINUTE,
+        ) {
+            return Err(too_many());
+        }
+    } else {
+        let limit_key = if let Some(u) = &session_user {
+            format!("sub:{}", u.sub)
+        } else {
+            format!("ip:{}", client_ip(headers, peer))
+        };
+        if !state.rate_limit_ok(&limit_key, RATE_LIMIT_PER_MINUTE) {
+            return Err(too_many());
+        }
     }
 
     if !state.is_janus() {
@@ -206,10 +262,19 @@ async fn own_entries(state: &AuthState, sub: &str, ascending: bool) -> ApiResult
 async fn list_entries(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
     Query(query): Query<ListQuery>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), false).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        false,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -262,10 +327,19 @@ async fn list_entries(
 async fn get_entry(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), false).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        false,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -321,10 +395,19 @@ async fn fetch_own(state: &AuthState, sub: &str, id: i64) -> ApiResult<LogEntry>
 async fn create_entry(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
     Json(input): Json<LogInput>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), true).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        true,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -336,11 +419,20 @@ async fn create_entry(
 async fn update_entry(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
     Path(id): Path<i64>,
     Json(input): Json<LogInput>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), true).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        true,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -373,10 +465,19 @@ async fn update_entry(
 async fn delete_entry(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
     Path(id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), true).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        true,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -396,9 +497,18 @@ async fn delete_entry(
 async fn export_adi(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), false).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        false,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -419,9 +529,18 @@ async fn export_adi(
 async fn export_csv(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), false).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        false,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -588,10 +707,19 @@ pub(crate) fn dedupe_key(station: &str, heard_at: &str, freq_hz: f64, mode: &str
 async fn import_adi(
     State(state): State<AuthState>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
     session: Option<axum::Extension<CurrentUser>>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let caller = match caller(&state, &headers, session.map(|e| e.0), true).await {
+    let caller = match caller(
+        &state,
+        &headers,
+        peer.map(|c| c.0.0),
+        session.map(|e| e.0),
+        true,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(resp) => return Ok(resp),
     };
@@ -785,6 +913,161 @@ mod tests {
             }
         });
         (format!("http://{addr}"), count)
+    }
+
+    #[test]
+    fn client_ip_trusts_only_nginxs_word() {
+        let headers = |pairs: &[(&str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.insert(
+                    axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                    v.parse().unwrap(),
+                );
+            }
+            h
+        };
+        let peer: SocketAddr = "192.0.2.9:1234".parse().unwrap();
+        // X-Real-IP (nginx overwrites it) wins over everything.
+        assert_eq!(
+            client_ip(
+                &headers(&[("x-real-ip", "203.0.113.7"),
+                           ("x-forwarded-for", "198.51.100.1, 203.0.113.8")]),
+                Some(peer)
+            ),
+            "203.0.113.7"
+        );
+        // No X-Real-IP: last XFF hop is the one nginx appended;
+        // earlier hops are client-supplied and must not let a
+        // flooder rotate buckets.
+        assert_eq!(
+            client_ip(
+                &headers(&[("x-forwarded-for", "198.51.100.1, 198.51.100.2, 203.0.113.8")]),
+                Some(peer)
+            ),
+            "203.0.113.8"
+        );
+        assert_eq!(
+            client_ip(&headers(&[("x-forwarded-for", "203.0.113.8")]), None),
+            "203.0.113.8"
+        );
+        // Garbage header values are not bucket keys: fall through.
+        assert_eq!(
+            client_ip(
+                &headers(&[("x-real-ip", "not-an-ip"),
+                           ("x-forwarded-for", "198.51.100.1, also-not")]),
+                Some(peer)
+            ),
+            "192.0.2.9"
+        );
+        assert_eq!(client_ip(&headers(&[]), Some(peer)), "192.0.2.9");
+        assert_eq!(client_ip(&headers(&[]), None), "unknown");
+        // IPv6 survives.
+        assert_eq!(
+            client_ip(&headers(&[("x-real-ip", "2001:db8::1")]), None),
+            "2001:db8::1"
+        );
+    }
+
+    /// Bad-key floods must not amplify into Janus: rotating keys
+    /// from one IP hit the per-IP bucket, and one key from many IPs
+    /// hits the per-key bucket — both before introspection, so the
+    /// mock Janus sees exactly RATE_LIMIT_PER_MINUTE calls.
+    #[tokio::test]
+    async fn bad_key_flood_is_capped_before_introspection() {
+        let (janus_url, introspections) = mock_janus().await;
+        let limit = RATE_LIMIT_PER_MINUTE as usize;
+        // (rotate keys?, header builder per attempt index)
+        for rotate_keys in [true, false] {
+            // Retry if the fixed window rolls mid-flood (buckets
+            // legitimately reset then); collected, not asserted,
+            // until a single-window attempt completes.
+            for _attempt in 0..3 {
+                let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(1)
+                    .connect("sqlite::memory:")
+                    .await
+                    .unwrap();
+                let state = AuthState::new(
+                    pool,
+                    crate::auth::AuthConfig {
+                        mode: AuthMode::Janus,
+                        issuer_url: "http://janus.test".into(),
+                        internal_url: janus_url.clone(),
+                        client_id: "bandscope".into(),
+                        client_secret: "x".into(),
+                        public_url: "http://localhost:8080".into(),
+                        cookie_secure: false,
+                    },
+                );
+                let window = crate::auth::now() / 60;
+                let before = introspections.load(Ordering::SeqCst);
+                let mut statuses = Vec::new();
+                for i in 0..=limit {
+                    let mut h = HeaderMap::new();
+                    let key = if rotate_keys {
+                        format!("Bearer janus_bad_{i}")
+                    } else {
+                        "Bearer janus_bad_same".to_string()
+                    };
+                    h.insert(header::AUTHORIZATION, key.parse().unwrap());
+                    if rotate_keys {
+                        // Same real IP; spoofed XFF prefix rotates.
+                        h.insert("x-real-ip", "203.0.113.7".parse().unwrap());
+                        h.insert(
+                            "x-forwarded-for",
+                            format!("198.51.100.{}, 203.0.113.7", i % 250)
+                                .parse()
+                                .unwrap(),
+                        );
+                    } else {
+                        h.insert(
+                            "x-real-ip",
+                            format!("203.0.{}.7", i % 250).parse().unwrap(),
+                        );
+                    }
+                    let status = match caller(&state, &h, None, None, false).await {
+                        Ok(_) => StatusCode::OK,
+                        Err(resp) => resp.status(),
+                    };
+                    statuses.push(status);
+                }
+                if crate::auth::now() / 60 != window {
+                    continue;
+                }
+                assert!(
+                    statuses[..limit]
+                        .iter()
+                        .all(|st| *st == StatusCode::UNAUTHORIZED),
+                    "rotate_keys={rotate_keys}: {statuses:?}"
+                );
+                assert_eq!(
+                    statuses[limit],
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "rotate_keys={rotate_keys}"
+                );
+                assert_eq!(
+                    introspections.load(Ordering::SeqCst) - before,
+                    limit,
+                    "rotate_keys={rotate_keys}: introspection amplified past the cap"
+                );
+                if rotate_keys {
+                    // A different client IP is not collateral damage.
+                    let mut h = HeaderMap::new();
+                    h.insert(
+                        header::AUTHORIZATION,
+                        "Bearer janus_bad_other_ip".parse().unwrap(),
+                    );
+                    h.insert("x-real-ip", "203.0.113.8".parse().unwrap());
+                    let status = match caller(&state, &h, None, None, false).await {
+                        Ok(_) => StatusCode::OK,
+                        Err(resp) => resp.status(),
+                    };
+                    assert_eq!(status, StatusCode::UNAUTHORIZED);
+                }
+                break;
+            }
+        }
     }
 
     fn bearer(key: &str) -> [(&str, &str); 1] {

@@ -555,9 +555,11 @@ export const decideJoinRequest = (slug: string, id: number, approve: boolean) =>
 		'POST'
 	);
 export const fetchClubUsers = () => getJson<ClubUser[]>('/api/club-users');
-export const addClubMember = (slug: string, username: string, memberSince?: string) =>
+// Send the picker's stable user_sub, not the username: usernames
+// can change or collide across identity sources, subs cannot.
+export const addClubMember = (slug: string, userSub: string, memberSince?: string) =>
 	sendJson<ClubDetail>(`/api/clubs/${encodeURIComponent(slug)}/members`, 'POST', {
-		username,
+		user_sub: userSub,
 		member_since: memberSince || undefined
 	});
 export const removeClubMember = (slug: string, sub: string) =>

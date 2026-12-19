@@ -34,6 +34,17 @@ pub const CSRF_COOKIE: &str = "bandscope_csrf";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
 const FLOW_TTL_SECS: i64 = 600;
 pub const LOCAL_SUB: &str = "local";
+/// Server-to-server Janus calls (discovery, JWKS, token exchange,
+/// API-key introspection) must fail, not hang, when the internal
+/// URL blackholes: introspection then returns its documented 502.
+const JANUS_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn janus_http_client(timeout: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .expect("build Janus HTTP client")
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthMode {
@@ -164,6 +175,9 @@ pub struct AuthState {
     introspection_cache: Arc<RwLock<HashMap<String, (i64, CurrentUser)>>>,
     /// Fixed-window rate limiter for /api/v1: key -> (window, count).
     rate_limits: Arc<std::sync::Mutex<HashMap<String, (i64, i64)>>>,
+    /// Shared Janus HTTP client (connection reuse + timeout above);
+    /// reqwest::Client is an Arc inside, so cloning state is cheap.
+    http: reqwest::Client,
 }
 
 impl AuthState {
@@ -174,6 +188,7 @@ impl AuthState {
             discovery: Arc::new(RwLock::new(None)),
             introspection_cache: Arc::new(RwLock::new(HashMap::new())),
             rate_limits: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            http: janus_http_client(JANUS_HTTP_TIMEOUT),
         }
     }
 
@@ -222,7 +237,8 @@ impl AuthState {
             "{}:{}",
             self.config.client_id, self.config.client_secret
         ));
-        let resp = reqwest::Client::new()
+        let resp = self
+            .http
             .post(&url)
             .header(header::AUTHORIZATION, format!("Basic {basic}"))
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -488,6 +504,22 @@ async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(Curr
     ))
 }
 
+/// The one CSRF exemption: a non-empty bearer API key on the
+/// handler-authenticated `/api/v1/` surface. A key is not ambient
+/// authority (no browser attaches it automatically) and the handler
+/// authenticates it, ignoring any session cookie. Everywhere else
+/// a stray `Authorization: Bearer ...` header must not disarm CSRF
+/// for a cookie-authenticated write, and an empty bearer on
+/// `/api/v1/` falls back to the session — ambient again, so CSRF
+/// applies. Token parsing mirrors logbook_api::caller (strip the
+/// scheme, trim, require non-empty).
+fn csrf_exempt(path: &str, authorization: Option<&str>) -> bool {
+    path.starts_with("/api/v1/")
+        && authorization
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|token| !token.trim().is_empty())
+}
+
 pub async fn auth_middleware(
     State(state): State<AuthState>,
     mut req: Request,
@@ -528,15 +560,13 @@ pub async fn auth_middleware(
     // calls must echo the csrf cookie in a header (double-submit),
     // bound to the session row's hash.
     let write = !matches!(method, Method::GET | Method::HEAD);
-    // A bearer API key is not ambient authority (no browser attaches
-    // it automatically), so bearer requests skip CSRF; the handler
-    // authenticates the key and ignores any session cookie.
-    let has_bearer = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("Bearer "));
-    if write && path.starts_with("/api/") && !has_bearer {
+    let csrf_exempt = csrf_exempt(
+        &path,
+        req.headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok()),
+    );
+    if write && path.starts_with("/api/") && !csrf_exempt {
         if let Some((_, csrf_hash)) = &resolved {
             let header_token = req
                 .headers()
@@ -594,7 +624,14 @@ async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> 
         "{}/.well-known/openid-configuration",
         state.config.internal_url
     );
-    let text = reqwest::get(&url).await?.error_for_status()?.text().await?;
+    let text = state
+        .http
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let mut disc: Discovery = serde_json::from_str(&text)?;
     anyhow::ensure!(
         disc.issuer.trim_end_matches('/') == state.config.issuer_url,
@@ -612,7 +649,10 @@ async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> 
         &state.config.issuer_url,
         &state.config.internal_url,
     );
-    let jwks_text = reqwest::get(&disc.jwks_uri)
+    let jwks_text = state
+        .http
+        .get(&disc.jwks_uri)
+        .send()
         .await?
         .error_for_status()?
         .text()
@@ -795,7 +835,8 @@ async fn callback(
         "{}:{}",
         state.config.client_id, state.config.client_secret
     ));
-    let token_resp = reqwest::Client::new()
+    let token_resp = state
+        .http
         .post(&disc.token_endpoint)
         .header(header::AUTHORIZATION, format!("Basic {basic}"))
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -881,19 +922,11 @@ async fn callback(
     // Claim path: pre-Janus logbook entries belong to 'local'. The
     // first admin to log in adopts them; after that none remain.
     if claims.roles.iter().any(|r| r == "admin") {
-        let claimed = sqlx::query(
-            "UPDATE log_entries SET owner_sub = ? WHERE owner_sub = ? AND club_id IS NULL",
-        )
-        .bind(&claims.sub)
-        .bind(LOCAL_SUB)
-        .execute(&state.pool)
-        .await;
-        if let Ok(r) = claimed {
-            if r.rows_affected() > 0 {
+        if let Ok(claimed) = adopt_pre_janus_entries(&state.pool, &claims.sub).await {
+            if claimed > 0 {
                 println!(
                     "auth: admin {} claimed {} pre-Janus logbook entries",
-                    username,
-                    r.rows_affected()
+                    username, claimed
                 );
             }
         }
@@ -930,6 +963,24 @@ async fn callback(
             .unwrap(),
     );
     resp
+}
+
+/// Adopt pre-Janus personal entries (`owner_sub = 'local'`, no
+/// club) for the first admin. `author_sub = 'local'` on those rows
+/// becomes the adopter too, so shared/club views can show "Logged
+/// by" instead of nobody; a non-'local' author is preserved, and
+/// rows owned by anyone else (or club rows) are untouched.
+async fn adopt_pre_janus_entries(pool: &SqlitePool, adopter_sub: &str) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        "UPDATE log_entries SET owner_sub = ?,          author_sub = CASE WHEN author_sub = ? THEN ? ELSE author_sub END          WHERE owner_sub = ? AND club_id IS NULL",
+    )
+    .bind(adopter_sub)
+    .bind(LOCAL_SUB)
+    .bind(adopter_sub)
+    .bind(LOCAL_SUB)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
 }
 
 async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Response {
@@ -1092,6 +1143,131 @@ mod tests {
         assert!(!state.rate_limit_ok("key:a", 3));
         // A different key has its own window.
         assert!(state.rate_limit_ok("key:b", 3));
+    }
+
+    #[test]
+    fn csrf_exemption_only_for_bearer_on_v1() {
+        // The exemption: non-empty bearer on /api/v1/ only.
+        assert!(csrf_exempt("/api/v1/logbook", Some("Bearer janus_abc")));
+        assert!(csrf_exempt("/api/v1/logbook/3", Some("Bearer  janus_abc ")));
+        // A stray bearer must not disarm CSRF on cookie writes
+        // elsewhere (the audit finding).
+        assert!(!csrf_exempt("/api/log", Some("Bearer janus_abc")));
+        assert!(!csrf_exempt("/api/clubs/x/members", Some("Bearer janus_abc")));
+        assert!(!csrf_exempt("/api/settings/reset", Some("Bearer janus_abc")));
+        assert!(!csrf_exempt("/api/v1", Some("Bearer janus_abc")));
+        // Empty/blank bearer falls back to the session: CSRF applies.
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Bearer ")));
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Bearer    ")));
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Bearer")));
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Basic abc")));
+        assert!(!csrf_exempt("/api/v1/logbook", None));
+    }
+
+    async fn memory_pool() -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    fn test_state(pool: SqlitePool, internal_url: &str) -> AuthState {
+        AuthState::new(
+            pool,
+            AuthConfig {
+                mode: AuthMode::Janus,
+                issuer_url: "http://janus.test".into(),
+                internal_url: internal_url.into(),
+                client_id: "bandscope".into(),
+                client_secret: "x".into(),
+                public_url: "http://localhost:8080".into(),
+                cookie_secure: false,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn adoption_rewrites_local_author_only_on_adopted_rows() {
+        let pool = memory_pool().await;
+        sqlx::query(
+            "INSERT INTO clubs (id, slug, name, created_by_sub, created_at) \
+             VALUES (1, 'c1', 'C1', 'someone', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // (station, owner, author, club): adopted, adopted-but-other
+        // author, someone else's row, club row.
+        for (station, owner, author, club) in [
+            ("VE3ADOPT", "local", Some("local"), None),
+            ("VE3OTHER", "local", Some("other-sub"), None),
+            ("VE3THEIRS", "other-sub", Some("local"), None),
+            ("VE3CLUB", "local", Some("local"), Some(1i64)),
+            ("VE3NOAUTHOR", "local", None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub, \
+                 author_sub, club_id) VALUES ('2026-12-19T00:00:00Z', 7074000, ?, ?, ?, ?)",
+            )
+            .bind(station)
+            .bind(owner)
+            .bind(author)
+            .bind(club)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(adopt_pre_janus_entries(&pool, "admin-sub").await.unwrap(), 3);
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT station, owner_sub, author_sub FROM log_entries ORDER BY station",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let by_station = |name: &str| rows.iter().find(|r| r.0 == name).unwrap();
+        // Adopted: owner and 'local' author both become the adopter,
+        // so shared/club views can show "Logged by".
+        assert_eq!(by_station("VE3ADOPT").1, "admin-sub");
+        assert_eq!(by_station("VE3ADOPT").2.as_deref(), Some("admin-sub"));
+        // A non-'local' author on an adopted row is preserved.
+        assert_eq!(by_station("VE3OTHER").1, "admin-sub");
+        assert_eq!(by_station("VE3OTHER").2.as_deref(), Some("other-sub"));
+        assert_eq!(by_station("VE3NOAUTHOR").2, None);
+        // Not adopted: untouched, even with author 'local'.
+        assert_eq!(by_station("VE3THEIRS").1, "other-sub");
+        assert_eq!(by_station("VE3THEIRS").2.as_deref(), Some("local"));
+        assert_eq!(by_station("VE3CLUB").1, "local");
+        assert_eq!(by_station("VE3CLUB").2.as_deref(), Some("local"));
+        // Second admin adopts nothing.
+        assert_eq!(adopt_pre_janus_entries(&pool, "admin-2").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn introspection_times_out_instead_of_hanging() {
+        assert_eq!(JANUS_HTTP_TIMEOUT, std::time::Duration::from_secs(5));
+        // Blackhole: accept the connection, never answer.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let mut state = test_state(memory_pool().await, &format!("http://{addr}"));
+        // Same client construction, test-scale timeout.
+        state.http = janus_http_client(std::time::Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        let result = state.introspect_api_key("janus_blackholed").await;
+        assert_eq!(result.unwrap_err(), StatusCode::BAD_GATEWAY);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "introspection hung for {:?}",
+            started.elapsed()
+        );
     }
 
     fn sign(key: &SigningKey, kid: &str, claims: serde_json::Value) -> String {
