@@ -1,16 +1,31 @@
 <script lang="ts">
-	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, currentUser, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
+		createClubLog,
+		deleteClubLog,
 		deleteLog,
+		fetchClub,
+		fetchClubLog,
+		fetchClubs,
 		fetchLog,
 		fetchReceivers,
-		type LogEntry
+		fetchSharedLog,
+		updateClubLog,
+		type ClubSummary,
+		type LogEntry,
+		type LogInput
 	} from '../../lib/api';
 	import { fmtDateTime, fmtFreq } from '../../lib/format';
 	import { fmtCoordinate, logPinUrl } from '../../lib/links';
 	import LogForm from '../../lib/LogForm.svelte';
+
+	// Scope: 'personal', 'club:<slug>', or 'shared:<slug>:<sub>'.
+	// Deep-linkable via ?scope= (club pages link straight here).
+	let scope = $state('personal');
+	let myClubs = $state<ClubSummary[]>([]);
+	let sharedOptions = $state<{ value: string; label: string }[]>([]);
 
 	let entries = $state<LogEntry[]>([]);
 	let receiverNames = $state<string[]>([]);
@@ -21,18 +36,78 @@
 	let editing = $state<LogEntry | null>(null);
 
 	const modes = $derived([...new Set(entries.map((e) => e.mode).filter(Boolean))].sort());
+	const isPersonal = $derived(scope === 'personal');
+	const isClub = $derived(scope.startsWith('club:'));
+	const isShared = $derived(scope.startsWith('shared:'));
+	const clubSlug = $derived(
+		isClub ? scope.slice('club:'.length) : isShared ? scope.split(':')[1] : ''
+	);
+	const scopeClub = $derived(myClubs.find((c) => c.slug === clubSlug));
+	const heading = $derived(
+		isPersonal
+			? 'Station Logbook'
+			: isClub
+				? `${scopeClub?.name ?? clubSlug} — club logbook`
+				: (sharedOptions.find((o) => o.value === scope)?.label ?? 'Shared logbook')
+	);
+
+	function filterEntries(rows: LogEntry[]): LogEntry[] {
+		const needle = q.trim().toLowerCase();
+		return rows.filter(
+			(e) =>
+				(!needle ||
+					e.station.toLowerCase().includes(needle) ||
+					e.notes.toLowerCase().includes(needle) ||
+					e.receiver.toLowerCase().includes(needle) ||
+					e.antenna.toLowerCase().includes(needle) ||
+					e.mode.toLowerCase().includes(needle)) &&
+				(!mode || e.mode.toLowerCase() === mode.toLowerCase())
+		);
+	}
 
 	async function load() {
 		try {
-			entries = await fetchLog({ q: q || undefined, mode: mode || undefined });
+			if (isPersonal) {
+				entries = await fetchLog({ q: q || undefined, mode: mode || undefined });
+			} else if (isClub) {
+				entries = filterEntries(await fetchClubLog(clubSlug));
+			} else {
+				const [, slug, sub] = scope.split(':');
+				entries = filterEntries(await fetchSharedLog(slug, sub));
+			}
 			error = '';
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		}
 	}
 
+	async function loadScopes() {
+		if (!isJanus() || !currentUser()) return;
+		try {
+			const clubs = await fetchClubs();
+			myClubs = clubs.filter((c) => c.my_role && c.my_status === 'active');
+			const shared: { value: string; label: string }[] = [];
+			for (const club of myClubs) {
+				const detail = await fetchClub(club.slug).catch(() => null);
+				for (const m of detail?.shared_logbooks ?? []) {
+					if (m.user_sub === currentUser()?.sub) continue;
+					shared.push({
+						value: `shared:${club.slug}:${m.user_sub}`,
+						label: `Shared: ${m.display_name || m.username} (${club.name})`
+					});
+				}
+			}
+			sharedOptions = shared;
+		} catch {
+			/* scope switcher is additive; personal log still works */
+		}
+	}
+
 	onMount(async () => {
 		if (page.url.searchParams.get('new')) showForm = true;
+		const requested = page.url.searchParams.get('scope');
+		if (requested && requested !== 'personal') scope = requested;
+		await loadScopes();
 		await load();
 		try {
 			receiverNames = (await fetchReceivers()).map((r) => r.name);
@@ -41,10 +116,34 @@
 		}
 	});
 
+	async function changeScope(event: Event) {
+		scope = (event.currentTarget as HTMLSelectElement).value;
+		editing = null;
+		showForm = false;
+		await load();
+	}
+
+	function canModify(entry: LogEntry): boolean {
+		if (isPersonal) return true;
+		if (!isClub) return false;
+		return entry.author_sub === currentUser()?.sub || scopeClub?.my_role === 'owner';
+	}
+
+	async function saveEntry(input: LogInput, entry: LogEntry | null): Promise<LogEntry> {
+		if (isClub) {
+			return entry
+				? updateClubLog(clubSlug, entry.id, input)
+				: createClubLog(clubSlug, input);
+		}
+		// Personal path is LogForm's default; this is only wired for clubs.
+		throw new Error('not a club scope');
+	}
+
 	async function remove(entry: LogEntry) {
 		if (!confirm(`Delete the ${fmtFreq(entry.freq_hz)} entry for ${entry.station || '(no station)'}?`)) return;
 		try {
-			await deleteLog(entry.id);
+			if (isClub) await deleteClubLog(clubSlug, entry.id);
+			else await deleteLog(entry.id);
 			entries = entries.filter((e) => e.id !== entry.id);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
@@ -68,14 +167,35 @@
 	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
 {:else}
 
-<h1>Station Logbook</h1>
-<p class="muted">
-	Every signal you've heard and bothered to write down. Export as CSV for spreadsheets or <a href="/glossary#adif">ADIF</a> for
-	ham <a href="/glossary#logbook">logbook</a> software. Coordinates export as a
-	<a href="/glossary#maidenhead">Maidenhead gridsquare</a> in ADIF.
-</p>
+<h1>{heading}</h1>
+{#if isPersonal}
+	<p class="muted">
+		Every signal you've heard and bothered to write down. Export as CSV for spreadsheets or <a href="/glossary#adif">ADIF</a> for
+		ham <a href="/glossary#logbook">logbook</a> software. Coordinates export as a
+		<a href="/glossary#maidenhead">Maidenhead gridsquare</a> in ADIF.
+		{#if isJanus()}Club logbooks and members' shared logs live in the scope switcher below.{/if}
+	</p>
+{:else if isClub}
+	<p class="muted">
+		Shared by active members of <a href="/clubs/{clubSlug}">{scopeClub?.name ?? clubSlug}</a>.
+		You can edit your own entries; the club owner can edit any.
+	</p>
+{:else}
+	<p class="muted">A club member's personal logbook, shared read-only with the club.</p>
+{/if}
 
 <div class="toolbar">
+	{#if myClubs.length > 0 || sharedOptions.length > 0}
+		<select value={scope} onchange={changeScope} aria-label="Logbook scope">
+			<option value="personal">Personal</option>
+			{#each myClubs as club (club.slug)}
+				<option value="club:{club.slug}">Club: {club.name}</option>
+			{/each}
+			{#each sharedOptions as option (option.value)}
+				<option value={option.value}>{option.label}</option>
+			{/each}
+		</select>
+	{/if}
 	<input
 		type="search"
 		placeholder="Search station, notes, receiver…"
@@ -87,15 +207,19 @@
 		{#each modes as m (m)}<option value={m}>{m}</option>{/each}
 	</select>
 	<span class="spacer"></span>
-	<a class="btn" href="/api/log/export.csv">Export CSV</a>
-	<a class="btn" href="/api/log/export.adi">Export ADIF</a>
-	<button
-		class="primary"
-		onclick={() => {
-			editing = null;
-			showForm = !showForm;
-		}}>+ Log Signal</button
-	>
+	{#if isPersonal}
+		<a class="btn" href="/api/log/export.csv">Export CSV</a>
+		<a class="btn" href="/api/log/export.adi">Export ADIF</a>
+	{/if}
+	{#if !isShared}
+		<button
+			class="primary"
+			onclick={() => {
+				editing = null;
+				showForm = !showForm;
+			}}>+ Log Signal</button
+		>
+	{/if}
 </div>
 
 {#if error}<p class="error">{error}</p>{/if}
@@ -106,6 +230,7 @@
 		<LogForm
 			entry={editing}
 			receivers={receiverNames}
+			save={isClub ? saveEntry : undefined}
 			onsaved={onSaved}
 			oncancel={() => {
 				showForm = false;
@@ -128,6 +253,7 @@
 						<th>Station</th>
 						<th>Mode</th>
 						<th>RST</th>
+						{#if !isPersonal}<th>Logged by</th>{/if}
 						<th>Receiver / Antenna</th>
 						<th>Location</th>
 						<th>Notes</th>
@@ -142,6 +268,9 @@
 							<td><strong>{e.station}</strong></td>
 							<td>{e.mode}</td>
 							<td class="mono">{e.rst}</td>
+							{#if !isPersonal}
+								<td class="muted">{e.author_display_name || e.author_username || ''}</td>
+							{/if}
 							<td class="muted">{[e.receiver, e.antenna].filter(Boolean).join(' · ')}</td>
 							<td class="nowrap">
 								{#if e.latitude !== null && e.longitude !== null}
@@ -152,13 +281,15 @@
 							</td>
 							<td>{e.notes}</td>
 							<td class="nowrap actions">
-								<button
-									onclick={() => {
-										editing = e;
-										showForm = false;
-									}}>Edit</button
-								>
-								<button class="danger" onclick={() => remove(e)}>Delete</button>
+								{#if canModify(e)}
+									<button
+										onclick={() => {
+											editing = e;
+											showForm = false;
+										}}>Edit</button
+									>
+									<button class="danger" onclick={() => remove(e)}>Delete</button>
+								{/if}
 							</td>
 						</tr>
 					{/each}

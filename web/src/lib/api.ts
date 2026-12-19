@@ -305,9 +305,18 @@ export interface LogEntry {
 	notes: string;
 	latitude: number | null;
 	longitude: number | null;
+	/** null = personal entry; set = club logbook entry (Phase B). */
+	club_id: number | null;
+	author_sub: string | null;
+	/** Present on club/shared log responses. */
+	author_username?: string;
+	author_display_name?: string;
 }
 
-export type LogInput = Omit<LogEntry, 'id'>;
+export type LogInput = Omit<
+	LogEntry,
+	'id' | 'club_id' | 'author_sub' | 'author_username' | 'author_display_name'
+>;
 
 export const LANES: { id: Lane; label: string; color: string }[] = [
 	{ id: 'amateur', label: 'Amateur Radio', color: '#22d3ee' },
@@ -464,4 +473,119 @@ export const settingsExport = (collection: string | null, mode: 'overlay' | 'see
 		'/api/settings/export',
 		'POST',
 		{ collection, mode }
+	);
+
+// ---------- clubs (Phase B; Janus mode only) ----------
+
+export interface ClubMember {
+	user_sub: string;
+	username: string;
+	display_name: string;
+	colour: string;
+	role: 'owner' | 'member';
+	status: 'active' | 'inactive';
+	member_since: string;
+	/** null when the viewer may not see it (not an active member). */
+	share_logbook: boolean | null;
+	joined_at: number;
+}
+
+export interface ClubSummary {
+	id: number;
+	slug: string;
+	name: string;
+	about: string;
+	website_url: string;
+	created_by_sub: string;
+	created_at: number;
+	member_count: number;
+	active_member_count: number;
+	my_role: 'owner' | 'member' | null;
+	my_status: 'active' | 'inactive' | null;
+	my_pending_request: boolean;
+}
+
+export interface JoinRequest {
+	id: number;
+	user_sub: string;
+	message: string;
+	created_at: number;
+	username: string;
+	display_name: string;
+}
+
+export interface ClubDetail extends Omit<ClubSummary, 'my_role' | 'my_status'> {
+	members: ClubMember[];
+	my_membership: ClubMember | null;
+	shared_logbooks: ClubMember[];
+	join_requests: JoinRequest[];
+}
+
+export interface ClubUser {
+	sub: string;
+	username: string;
+	display_name: string;
+	colour: string;
+}
+
+export const fetchClubs = () => getJson<ClubSummary[]>('/api/clubs');
+export const fetchClub = (slug: string) =>
+	getJson<ClubDetail>(`/api/clubs/${encodeURIComponent(slug)}`);
+export const createClub = (input: {
+	name: string;
+	slug?: string;
+	about: string;
+	website_url: string;
+}) => sendJson<ClubDetail>('/api/clubs', 'POST', input);
+export const updateClub = (
+	slug: string,
+	input: { name: string; about: string; website_url: string }
+) => sendJson<ClubDetail>(`/api/clubs/${encodeURIComponent(slug)}`, 'PUT', input);
+export const deleteClub = (slug: string) =>
+	sendJson<void>(`/api/clubs/${encodeURIComponent(slug)}`, 'DELETE');
+export const requestToJoin = (slug: string, message: string) =>
+	sendJson<{ id: number; status: string }>(
+		`/api/clubs/${encodeURIComponent(slug)}/join-requests`,
+		'POST',
+		{ message }
+	);
+export const decideJoinRequest = (slug: string, id: number, approve: boolean) =>
+	sendJson<ClubDetail>(
+		`/api/clubs/${encodeURIComponent(slug)}/join-requests/${id}/${approve ? 'approve' : 'decline'}`,
+		'POST'
+	);
+export const fetchClubUsers = () => getJson<ClubUser[]>('/api/club-users');
+export const addClubMember = (slug: string, username: string, memberSince?: string) =>
+	sendJson<ClubDetail>(`/api/clubs/${encodeURIComponent(slug)}/members`, 'POST', {
+		username,
+		member_since: memberSince || undefined
+	});
+export const removeClubMember = (slug: string, sub: string) =>
+	sendJson<ClubDetail>(
+		`/api/clubs/${encodeURIComponent(slug)}/members/${encodeURIComponent(sub)}`,
+		'DELETE'
+	);
+export const setClubMemberStatus = (slug: string, sub: string, status: 'active' | 'inactive') =>
+	sendJson<ClubDetail>(
+		`/api/clubs/${encodeURIComponent(slug)}/members/${encodeURIComponent(sub)}`,
+		'PUT',
+		{ status }
+	);
+export const leaveClub = (slug: string) =>
+	sendJson<void>(`/api/clubs/${encodeURIComponent(slug)}/leave`, 'POST');
+export const setClubShare = (slug: string, shareLogbook: boolean) =>
+	sendJson<ClubDetail>(`/api/clubs/${encodeURIComponent(slug)}/share`, 'PUT', {
+		share_logbook: shareLogbook
+	});
+export const fetchClubLog = (slug: string) =>
+	getJson<LogEntry[]>(`/api/clubs/${encodeURIComponent(slug)}/log`);
+export const createClubLog = (slug: string, input: LogInput) =>
+	sendJson<LogEntry>(`/api/clubs/${encodeURIComponent(slug)}/log`, 'POST', input);
+export const updateClubLog = (slug: string, id: number, input: LogInput) =>
+	sendJson<LogEntry>(`/api/clubs/${encodeURIComponent(slug)}/log/${id}`, 'PUT', input);
+export const deleteClubLog = (slug: string, id: number) =>
+	sendJson<void>(`/api/clubs/${encodeURIComponent(slug)}/log/${id}`, 'DELETE');
+export const fetchSharedLog = (slug: string, sub: string) =>
+	getJson<LogEntry[]>(
+		`/api/clubs/${encodeURIComponent(slug)}/shared/${encodeURIComponent(sub)}/log`
 	);

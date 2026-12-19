@@ -79,7 +79,8 @@ client `bandscope`, redirect URI `{PUBLIC_URL}/auth/callback`,
 post-logout redirect `{PUBLIC_URL}/`, boilerplate roles
 `login/read/edit/admin/api` ticked. Role mapping: `read` = personal
 logbook + personal-layer read, `edit` = reference-data edits,
-`admin` = Settings and home location, `api` = future API-key gate.
+`admin` = Settings and home location, `api` = personal API keys
+for the logbook API (below).
 Grant yourself `admin` in the Access matrix, put the client secret in
 `.env` (`JANUS_CLIENT_SECRET`, never in git), set `AUTH_MODE=janus`,
 `JANUS_ISSUER_URL`, and `PUBLIC_URL`, and restart.
@@ -108,8 +109,49 @@ specifically, rather than opening Janus to every bridge).
 Pre-Janus logbook entries belong to the standalone `local` owner; the
 first `admin` login claims them automatically. Identity items in the
 user chip (Profile, API keys, Sessions) deep-link to Janus — Janus
-owns identity, Bandscope never duplicates the profile screen. Clubs
-with shared club logbooks are Phase B, designed but not built.
+owns identity, Bandscope never duplicates the profile screen.
+
+### Clubs (Janus mode)
+
+Clubs are Bandscope-local groups keyed on the Janus subject — Janus
+knows nothing about them. A user with the `edit` (or `admin`) role
+creates a club and becomes its **owner**: approves/declines join
+requests, adds members directly (anyone who has logged in once),
+removes members, sets members active/inactive, edits the club's
+hello text and website link. The owner cannot leave; deleting the
+club deletes its club logbook (personal logbooks are untouched).
+Anyone logged in can discover clubs and request to join; people can
+belong to several clubs.
+
+Each club has a **club logbook** shared by its active members
+(add entries, edit your own; the owner edits/deletes any). A member
+may also opt in, **per club and off by default**, to share their
+personal logbook with that club — active members then read it
+read-only. Inactive members lose the club log and shared views
+(and their own sharing pauses); their personal log is untouched.
+The logbook page's scope switcher moves between Personal, each club
+you're an active member of, and shared members' logs
+(`?scope=club:<slug>` deep-links). In standalone mode clubs are
+disabled (403, nav hidden) — a single local user has nobody to
+club with, and faking membership locally would be a second model.
+
+### Logbook API (Phase C)
+
+`/api/v1/logbook` exposes your **personal** logbook to ham station
+software; the in-app page at `/api-docs` is the full reference with
+curl examples. In Janus mode, authenticate with a personal Janus
+API key (`Authorization: Bearer janus_…`, created in Janus under
+Profile → API keys; needs the `api` role plus `read`/`login` for
+read-only or `edit`/`admin` to write). Bandscope verifies keys via
+Janus introspection, caching positive results for 60 seconds, so a
+revoked key may work for up to a minute. A logged-in browser
+session also works (you act as yourself; no `api` role needed).
+CRUD with pagination and `from`/`to`/`band`/`mode`/`q` filters,
+ADIF/CSV export, ADIF import deduped on callsign+datetime+band+mode
+with an imported/skipped/errors report, 120 requests/minute per
+key (429 + `Retry-After` beyond it). Club logbooks are not in the
+API yet. **In standalone mode the API is open**, like the rest of
+standalone — fine on a LAN, do not expose it to the internet.
 
 ## Pages
 
@@ -139,7 +181,8 @@ with shared club logbooks are Phase B, designed but not built.
   original guide text: getting started with SDR listening, what to hear
   where, propagation basics, antenna notes.
 - `/logbook` **Station Logbook** — search/filter your entries, edit or
-  delete them, export CSV or ADIF. Entries can carry an optional GPS
+  delete them, export CSV or ADIF. In Janus mode a scope switcher
+  adds your clubs' logbooks and members' shared personal logs. Entries can carry an optional GPS
   coordinate (latitude/longitude, both-or-neither); it shows in the table
   with a map-pin link, in the CSV export, and as a Maidenhead
   `GRIDSQUARE` in the ADIF export.
@@ -195,6 +238,15 @@ with shared club logbooks are Phase B, designed but not built.
   data flows in only through sanctioned paths like your own
   RepeaterBook token. Seed data in `data/codes.csv` +
   `data/references.csv`; add/edit in Settings.
+- `/clubs` **Clubs** (Janus mode, logged in) — discover clubs, request
+  to join, create one (edit role), club page with hello/website,
+  members with status and member-since, owner management (join
+  requests, add/remove members, active/inactive, edit info), your
+  per-club share-my-logbook toggle, links into the club logbook and
+  shared logs.
+- `/api-docs` **Logbook API** — how to get a Janus API key, curl
+  examples, endpoint table, ADIF notes (also linked from the user
+  chip menu and footer).
 - `/settings` **Settings** — home location (label + lat/lon or Maidenhead
   grid; stored only in the local database), data collections overview
   (row counts, origin, dirty state vs files), notable-frequency, glossary,
@@ -242,6 +294,25 @@ with shared club logbooks are Phase B, designed but not built.
 | `DELETE /api/log/{id}` | delete an entry |
 | `GET /api/log/export.csv` | whole logbook as CSV |
 | `GET /api/log/export.adi` | whole logbook as ADIF 3.1.0 (CALL, QSO_DATE, TIME_ON, FREQ in MHz, MODE, RST_RCVD, GRIDSQUARE when coordinates are set, COMMENT) |
+| `GET /api/clubs` | clubs with member counts + your role/status (Janus mode, logged in; standalone 403) |
+| `POST /api/clubs` | create a club (edit/admin role; creator is owner) |
+| `GET /api/clubs/{slug}` | club info, members, your membership, shared logbooks, pending join requests (owner) |
+| `PUT/DELETE /api/clubs/{slug}` | edit club info / delete club + club logbook (owner) |
+| `POST /api/clubs/{slug}/join-requests` | request to join (any personal-layer role) |
+| `POST /api/clubs/{slug}/join-requests/{id}/approve\|decline` | decide a request (owner) |
+| `GET /api/club-users` | user picker source (everyone who has logged in) |
+| `POST /api/clubs/{slug}/members` | add member by username (owner) |
+| `PUT/DELETE /api/clubs/{slug}/members/{sub}` | set active/inactive, remove member (owner) |
+| `POST /api/clubs/{slug}/leave` | leave a club (owner cannot) |
+| `PUT /api/clubs/{slug}/share` | toggle sharing your personal logbook with this club |
+| `GET/POST /api/clubs/{slug}/log` | club logbook (active members; 404 otherwise) |
+| `GET/PUT/DELETE /api/clubs/{slug}/log/{id}` | club entry (edit own; owner edits any) |
+| `GET /api/clubs/{slug}/shared` | active members sharing their personal log with this club |
+| `GET /api/clubs/{slug}/shared/{sub}/log` | that member's personal log, read-only (404 unless sharing) |
+| `GET /api/v1/logbook` | logbook API: own entries, `limit`/`offset`/`from`/`to`/`band`/`mode`/`q` filters, `{entries,total,limit,offset}` (Bearer API key or session; standalone open) |
+| `POST /api/v1/logbook`, `GET/PUT/DELETE /api/v1/logbook/{id}` | logbook API CRUD (write scope for keys) |
+| `GET /api/v1/logbook/export.adi`, `GET /api/v1/logbook/export.csv` | logbook API exports |
+| `POST /api/v1/logbook/import.adi` | ADIF import, dedupe callsign+datetime+band+mode, `{imported,skipped,errors}` |
 
 ## Explorer deep links
 

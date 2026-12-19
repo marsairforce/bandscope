@@ -362,3 +362,65 @@ out. No app duplicates the profile screen; Janus owns identity.
 **Where used.** Janus (origin), Bandscope `feat/janus-auth` (second
 copy). Periodic Lab later copies; widget-bank extraction still
 waits for the pattern to repeat enough to be evidence.
+
+## 2026-12-19 — Clubs: app-local groups keyed on sub, share-per-club
+
+**Pattern.** Groups are the app's own side tables keyed on the Janus
+`sub` (USER-MODEL rule: Janus knows identity, the app knows what a
+club is). One owner (creator; manages membership, cannot leave —
+delete instead, no transfer machinery until someone needs it),
+members active/inactive with a human member-since date, join
+requests approved by the owner, direct add from the `app_users`
+picker. Sharing is a flag on the *membership row*, per club,
+default off: sharing your personal logbook with one club says
+nothing about another, and going inactive pauses sharing in both
+directions. Logbook rows carry `club_id` (NULL = personal) +
+`author_sub`, with `owner_sub = author` always naming a person;
+every personal query filters `club_id IS NULL` or club rows leak
+into the author's personal log. Visibility: club info discoverable
+by any logged-in user (you cannot ask to join what you cannot
+see), club log + shared logs active-member-only with 404 no-leak,
+share flags visible only inside the club. Standalone mode answers
+403 and hides the UI rather than faking a one-person membership
+model.
+
+**Where used.** Bandscope `feat/clubs-logbook-api` Phase B
+(migration 014, `src/clubs.rs`, `/clubs`, logbook scope switcher).
+
+**Divergence.** No club roles beyond owner/member, no ownership
+transfer, no club API keys — deliberately minimal until real clubs
+ask. Periodic Lab has no groups; if it grows them, this shape
+(side tables on sub, per-group share opt-in) is the copy source.
+
+## 2026-12-19 — Logbook API: introspected API keys, scopes from app roles
+
+**Pattern.** A consumer app exposes a personal-data API under
+`/api/v1/...` authenticated by Janus personal API keys: Bearer
+`janus_...`, verified server-to-server via `POST /oauth/introspect`
+with the app's client secret as Basic auth, `client_id` checked
+against ours, `api` role required. Read vs write scope rides on
+the ordinary app roles (`api`+`read`/`login` = GET only,
+`api`+`edit`/`admin` = write, `api` alone = nothing) — no separate
+scope vocabulary to keep in sync with Janus. Positive
+introspection results cache 60 s keyed by the key's SHA-256 (never
+the key; never logged), so revocation lags up to a minute —
+documented in the API docs, the honest trade for not calling Janus
+per request. A session cookie also works on the same endpoints
+(user acts as themself, no `api` role, CSRF still enforced);
+bearer requests skip CSRF because a key is not ambient authority.
+Classification in the auth middleware marks `/api/v1/` handler-
+enforced (it cannot introspect), and a fixed-window limiter
+(120/min per key/user/IP, 429 + Retry-After) runs *before*
+introspection so bad-key floods cannot make the app hammer Janus.
+Standalone mode leaves the API open like everything else
+standalone, and says so loudly in the docs. ADIF import dedupes on
+callsign+datetime+band+mode and reports imported/skipped/errors
+per record instead of failing the batch.
+
+**Where used.** Bandscope `feat/clubs-logbook-api` Phase C
+(`src/logbook_api.rs`, `/api-docs`, mock-Janus introspection tests).
+
+**Divergence.** Personal logbook only; club logbooks excluded (a
+club credential is a different design). Periodic Lab copying this
+gets the introspection/cache/limiter shape from `auth.rs`; extract
+on the third consumer, per the standing rule.
