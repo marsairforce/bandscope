@@ -20,12 +20,19 @@
 //!   personal log entries).
 //! - Club log entries: active members read + add; you edit/delete
 //!   your own; the owner edits/deletes any club entry.
+//! - Membership events notify (src/notifications.rs): join requested
+//!   -> owner; approved/declined -> requester; direct add, removal,
+//!   deactivation, reactivation -> the affected member; a member
+//!   leaving -> owner; club deleted -> its members. Share toggles
+//!   never notify (a privacy choice is not broadcast). Self-actions
+//!   never notify the actor.
 //! - Standalone mode: every club endpoint answers 403
 //!   "clubs require Janus mode" and the UI hides the nav item. A
 //!   single local user has nobody to club with; faking it locally
 //!   would be a second, divergent membership model.
 
 use crate::auth::{AuthState, CurrentUser};
+use crate::notifications::{actor_name, notify};
 use crate::{ApiError, ApiResult, LOG_COLUMNS, LogEntry, LogInput, validate_log_input, valid_iso_date};
 use axum::{
     Json, Router,
@@ -192,6 +199,22 @@ fn require_active_member(member: &Option<MemberRow>) -> ApiResult<&MemberRow> {
         Some(m) if m.status == "active" => Ok(m),
         _ => Err(err(StatusCode::NOT_FOUND, "not found")),
     }
+}
+
+/// The club owner's sub (for notifications). Falls back to the
+/// creator if the owner row is somehow missing.
+async fn owner_sub(pool: &SqlitePool, club: &ClubRow) -> ApiResult<String> {
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT user_sub FROM club_members WHERE club_id = ? AND role = 'owner'",
+    )
+    .bind(club.id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(owner.unwrap_or_else(|| club.created_by_sub.clone()))
+}
+
+fn club_link(club: &ClubRow) -> String {
+    format!("/clubs/{}", club.slug)
 }
 
 fn member_json(m: &MemberRow, viewer: &CurrentUser, viewer_active: bool) -> serde_json::Value {
@@ -468,6 +491,25 @@ async fn delete_club(
     ensure_janus(&state)?;
     let club = club_by_slug(&state.pool, &slug).await?;
     require_owner(&membership(&state.pool, club.id, &user.sub).await?)?;
+    // Tell the members before the rows go; the notification's
+    // club_id is SET NULL by the delete, title/body carry the name.
+    for member in members_of(&state.pool, club.id).await? {
+        notify(
+            &state.pool,
+            &member.user_sub,
+            &user,
+            "club_deleted",
+            &format!("{} was deleted", club.name),
+            &format!(
+                "{} deleted the club {} and its club logbook. Your personal logbook is untouched.",
+                actor_name(&user),
+                club.name
+            ),
+            "/clubs",
+            Some(club.id),
+        )
+        .await?;
+    }
     // Deleting a club deletes its club logbook with it (the entries
     // were the club's, not personal rows in disguise — they do not
     // fall back into authors' personal logs). Personal logs and
@@ -528,6 +570,28 @@ async fn create_join_request(
     .execute(&state.pool)
     .await?
     .last_insert_rowid();
+    let message = input.message.trim();
+    let body = if message.is_empty() {
+        format!("{} asked to join {}.", actor_name(&user), club.name)
+    } else {
+        let snippet: String = message.chars().take(200).collect();
+        format!(
+            "{} asked to join {}: \u{201c}{snippet}\u{201d}",
+            actor_name(&user),
+            club.name
+        )
+    };
+    notify(
+        &state.pool,
+        &owner_sub(&state.pool, &club).await?,
+        &user,
+        "club_join_requested",
+        &format!("Join request for {}", club.name),
+        &body,
+        &club_link(&club),
+        Some(club.id),
+    )
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "id": id, "status": "pending" })),
@@ -579,6 +643,38 @@ async fn decide_join_request(
         .execute(&state.pool)
         .await?;
     }
+    let (kind, title, body) = if approve {
+        (
+            "club_join_approved",
+            format!("Welcome to {}", club.name),
+            format!(
+                "{} approved your request to join {}.",
+                actor_name(user),
+                club.name
+            ),
+        )
+    } else {
+        (
+            "club_join_declined",
+            format!("Join request declined for {}", club.name),
+            format!(
+                "{} declined your request to join {}. You can ask again later.",
+                actor_name(user),
+                club.name
+            ),
+        )
+    };
+    notify(
+        &state.pool,
+        &requester_sub,
+        user,
+        kind,
+        &title,
+        &body,
+        &club_link(&club),
+        Some(club.id),
+    )
+    .await?;
     Ok(Json(club_detail(&state.pool, &club, user).await?))
 }
 
@@ -705,6 +801,17 @@ async fn add_member(
     .bind(&target_sub)
     .execute(&state.pool)
     .await?;
+    notify(
+        &state.pool,
+        &target_sub,
+        &user,
+        "club_member_added",
+        &format!("You were added to {}", club.name),
+        &format!("{} added you to {}.", actor_name(&user), club.name),
+        &club_link(&club),
+        Some(club.id),
+    )
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(club_detail(&state.pool, &club, &user).await?),
@@ -735,6 +842,21 @@ async fn remove_member(
         .bind(&target_sub)
         .execute(&state.pool)
         .await?;
+    notify(
+        &state.pool,
+        &target_sub,
+        &user,
+        "club_member_removed",
+        &format!("You were removed from {}", club.name),
+        &format!(
+            "{} removed you from {}. Your personal logbook is untouched.",
+            actor_name(&user),
+            club.name
+        ),
+        &club_link(&club),
+        Some(club.id),
+    )
+    .await?;
     Ok(Json(club_detail(&state.pool, &club, &user).await?))
 }
 
@@ -767,6 +889,40 @@ async fn set_member_status(
         .bind(&target_sub)
         .execute(&state.pool)
         .await?;
+    if target.status != input.status {
+        let (kind, title, body) = if input.status == "inactive" {
+            (
+                "club_member_deactivated",
+                format!("Your {} membership is inactive", club.name),
+                format!(
+                    "{} set your {} membership inactive. Club logbook and shared-log access pause; your personal logbook is untouched.",
+                    actor_name(&user),
+                    club.name
+                ),
+            )
+        } else {
+            (
+                "club_member_reactivated",
+                format!("Your {} membership is active again", club.name),
+                format!(
+                    "{} reactivated your {} membership.",
+                    actor_name(&user),
+                    club.name
+                ),
+            )
+        };
+        notify(
+            &state.pool,
+            &target_sub,
+            &user,
+            kind,
+            &title,
+            &body,
+            &club_link(&club),
+            Some(club.id),
+        )
+        .await?;
+    }
     Ok(Json(club_detail(&state.pool, &club, &user).await?))
 }
 
@@ -791,6 +947,17 @@ async fn leave_club(
         .bind(&user.sub)
         .execute(&state.pool)
         .await?;
+    notify(
+        &state.pool,
+        &owner_sub(&state.pool, &club).await?,
+        &user,
+        "club_member_left",
+        &format!("A member left {}", club.name),
+        &format!("{} left {}.", actor_name(&user), club.name),
+        &club_link(&club),
+        Some(club.id),
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

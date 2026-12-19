@@ -433,3 +433,38 @@ per record instead of failing the batch.
 club credential is a different design). Periodic Lab copying this
 gets the introspection/cache/limiter shape from `auth.rs`; extract
 on the third consumer, per the standing rule.
+
+## 2026-12-19 — Notifications: app-local inbox, bell beside the chip
+
+**Pattern.** Events worth surfacing outside the page where they
+happened become per-recipient rows in the app's own DB, keyed on the
+Janus `sub` (same side-table rule as clubs): kind, title/body/link
+snapshots, actor sub + name snapshot, related entity id
+(`ON DELETE SET NULL` so the notice outlives its subject), `read_at`,
+`created_at`. Links are internal paths validated at insert — a
+notification must never become an open-redirect vector. Self-actions
+never notify the actor. Privacy choices never notify anyone (club
+share toggles): a notification is a broadcast, so only events the
+recipient is entitled to know about become rows. API is
+recipient-scoped throughout — another user's notification id is a
+404, no-leak — with list pagination + unread count, mark one/all
+read (idempotent), delete own. UI: bell with unread badge (99+ cap)
+immediately left of the user chip, dropdown inbox, click marks read
+then navigates (awaited, so the POST cannot race page unload),
+keyboard accessible (Escape closes, native tab order), modest
+polling — 60 s, on focus/visibility, and a window event after
+actions that can generate notifications; no websockets for an inbox.
+Standalone mode: empty inbox, bell hidden — a single local user has
+nobody to notify them, and faking it would be a second model.
+
+**Where used.** Bandscope `feat/clubs-logbook-api` (migration 015,
+`src/notifications.rs`, `NotificationBell.svelte`): club join
+requested -> owner; approved/declined -> requester; added/removed/
+deactivated/reactivated -> affected member; member left -> owner;
+club deleted -> members.
+
+**Divergence.** No email/push delivery, no preferences, no
+cross-app inbox in Janus — each app notifies about its own events,
+and Janus stays identity-only. If a second app grows a bell, this
+table/API/component shape is the copy source; a fleet-wide inbox
+would be a Janus design conversation, not an accident.

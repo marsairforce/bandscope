@@ -429,6 +429,12 @@ async function sendJson<T>(url: string, method: string, body?: unknown): Promise
 		}
 		throw new Error(message);
 	}
+	// Club actions can create notifications (for other people, and
+	// occasionally clear the way for our own badge); nudge the bell
+	// to refresh now instead of at its next poll.
+	if (url.startsWith('/api/clubs')) {
+		window.dispatchEvent(new CustomEvent('bandscope:notifications-refresh'));
+	}
 	if (res.status === 204) return undefined as T;
 	return (await res.json()) as T;
 }
@@ -624,3 +630,38 @@ export const fetchSharedLog = (slug: string, sub: string) =>
 	getJson<LogEntry[]>(
 		`/api/clubs/${encodeURIComponent(slug)}/shared/${encodeURIComponent(sub)}/log`
 	);
+
+// ---------- notifications (bell inbox; Janus mode) ----------
+
+export interface NotificationItem {
+	id: number;
+	kind: string;
+	title: string;
+	body: string;
+	link_url: string;
+	actor_sub: string | null;
+	actor_name: string;
+	club_id: number | null;
+	read_at: number | null;
+	created_at: number;
+}
+
+export interface NotificationPage {
+	notifications: NotificationItem[];
+	unread_count: number;
+	total: number;
+	limit: number;
+	offset: number;
+}
+
+export const fetchNotifications = (limit = 30, offset = 0) =>
+	getJson<NotificationPage>(`/api/notifications?limit=${limit}&offset=${offset}`);
+export const markNotificationRead = (id: number) =>
+	sendJson<{ notification: NotificationItem; unread_count: number }>(
+		`/api/notifications/${id}/read`,
+		'POST'
+	);
+export const markAllNotificationsRead = () =>
+	sendJson<{ marked_read: number; unread_count: number }>('/api/notifications/read-all', 'POST');
+export const deleteNotification = (id: number) =>
+	sendJson<void>(`/api/notifications/${id}`, 'DELETE');

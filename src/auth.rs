@@ -408,6 +408,12 @@ pub fn classify(method: &Method, path: &str, query: Option<&str>) -> Requirement
     if path.starts_with("/api/clubs") || path == "/api/club-users" {
         return Requirement::Personal;
     }
+    // Notifications are a personal inbox: any personal-layer role,
+    // recipient-scoped in src/notifications.rs. Standalone answers
+    // empty there (single local user, bell hidden).
+    if path.starts_with("/api/notifications") {
+        return Requirement::Personal;
+    }
     if path.starts_with("/api/log") || path.starts_with("/api/repeaters") {
         return if write { Requirement::Editor } else { Requirement::Personal }
             .max_personal_for_log(path);
@@ -1092,6 +1098,8 @@ mod tests {
         assert_eq!(classify(&g, "/api/clubs", None), Requirement::Personal);
         assert_eq!(classify(&p, "/api/clubs/x/join-requests", None), Requirement::Personal);
         assert_eq!(classify(&g, "/api/club-users", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/notifications", None), Requirement::Personal);
+        assert_eq!(classify(&p, "/api/notifications/3/read", None), Requirement::Personal);
         // Handler-enforced (bearer or session); see logbook_api.rs.
         assert_eq!(classify(&g, "/api/v1/logbook", None), Requirement::Public);
         assert_eq!(classify(&p, "/api/v1/logbook", None), Requirement::Public);

@@ -135,6 +135,16 @@ you're an active member of, and shared members' logs
 disabled (403, nav hidden) — a single local user has nobody to
 club with, and faking membership locally would be a second model.
 
+Club membership events land in the **notification bell** beside the
+user chip (unread badge, dropdown inbox): a join request notifies the
+club owner; approval/decline, direct add, removal, and
+deactivation/reactivation notify the affected member; a member
+leaving notifies the owner; deleting a club notifies its members.
+Share-logbook toggles never notify — a privacy choice is not
+broadcast. Clicking a notification marks it read and opens the club;
+notifications are per-recipient (another user's id is a 404) and
+standalone mode has no bell.
+
 ### Logbook API (Phase C)
 
 `/api/v1/logbook` exposes your **personal** logbook to ham station
@@ -309,6 +319,10 @@ standalone — fine on a LAN, do not expose it to the internet.
 | `GET/PUT/DELETE /api/clubs/{slug}/log/{id}` | club entry (edit own; owner edits any) |
 | `GET /api/clubs/{slug}/shared` | active members sharing their personal log with this club |
 | `GET /api/clubs/{slug}/shared/{sub}/log` | that member's personal log, read-only (404 unless sharing) |
+| `GET /api/notifications[?limit=&offset=&unread_only=1]` | own notification inbox, newest first, with `unread_count` (personal role; standalone empty) |
+| `GET /api/notifications/unread-count` | own unread count for the bell badge |
+| `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all` | mark one / all read (own only; other users' ids 404) |
+| `DELETE /api/notifications/{id}` | delete own notification |
 | `GET /api/v1/logbook` | logbook API: own entries, `limit`/`offset`/`from`/`to`/`band`/`mode`/`q` filters, `{entries,total,limit,offset}` (Bearer API key or session; standalone open) |
 | `POST /api/v1/logbook`, `GET/PUT/DELETE /api/v1/logbook/{id}` | logbook API CRUD (write scope for keys) |
 | `GET /api/v1/logbook/export.adi`, `GET /api/v1/logbook/export.csv` | logbook API exports |

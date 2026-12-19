@@ -22,6 +22,7 @@ use tower_http::cors::CorsLayer;
 mod auth;
 mod clubs;
 mod logbook_api;
+mod notifications;
 mod overlay;
 mod propagation;
 
@@ -2575,6 +2576,7 @@ fn build_app(pool: SqlitePool, auth_state: auth::AuthState) -> Router {
         .with_state(pool)
         .merge(clubs::club_routes().with_state(auth_state.clone()))
         .merge(logbook_api::logbook_api_routes().with_state(auth_state.clone()))
+        .merge(notifications::notification_routes().with_state(auth_state.clone()))
         .merge(auth::auth_routes().with_state(auth_state.clone()))
         .layer(axum::middleware::from_fn_with_state(
             auth_state,
@@ -3332,9 +3334,10 @@ mod tests {
         let auth = include_str!("auth.rs");
         let clubs = include_str!("clubs.rs");
         let logbook_api = include_str!("logbook_api.rs");
+        let notifications = include_str!("notifications.rs");
         let nginx = include_str!("../docker/nginx.conf");
         let mut prefixes = std::collections::BTreeSet::new();
-        for src in [main, auth, clubs, logbook_api] {
+        for src in [main, auth, clubs, logbook_api, notifications] {
             for cap in src.match_indices(".route(\"") {
                 let rest = &src[cap.0 + 8..];
                 if let Some(end) = rest.find('"') {
