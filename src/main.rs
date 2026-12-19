@@ -19,6 +19,7 @@ use sqlx::{FromRow, SqlitePool, sqlite::SqlitePoolOptions};
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 
+mod auth;
 mod overlay;
 mod propagation;
 
@@ -2088,14 +2089,17 @@ const LOG_COLUMNS: &str =
 
 async fn list_log(
     State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Query(query): Query<LogQuery>,
 ) -> ApiResult<Json<Vec<LogEntry>>> {
     // Fetch newest first, filter in Rust: the logbook is personal-scale
     // (thousands of rows at most) and this keeps the SQL trivially
     // portable to PostgreSQL later.
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries ORDER BY heard_at DESC, id DESC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? \
+         ORDER BY heard_at DESC, id DESC"
     ))
+    .bind(&user.sub)
     .fetch_all(&pool)
     .await?;
     Ok(Json(filter_log(rows, &query)))
@@ -2121,12 +2125,15 @@ fn filter_log(rows: Vec<LogEntry>, query: &LogQuery) -> Vec<LogEntry> {
 
 async fn get_log(
     State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<LogEntry>> {
+    // Another user's entry is a 404, not a 403: no existence leak.
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ?"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ?"
     ))
     .bind(id)
+    .bind(&user.sub)
     .fetch_one(&pool)
     .await?;
     Ok(Json(row))
@@ -2134,12 +2141,13 @@ async fn get_log(
 
 async fn create_log(
     State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Json(input): Json<LogInput>,
 ) -> ApiResult<(StatusCode, Json<LogEntry>)> {
     validate(&input)?;
     let id = sqlx::query(
-        "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude, owner_sub) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -2151,13 +2159,15 @@ async fn create_log(
     .bind(&input.notes)
     .bind(input.latitude)
     .bind(input.longitude)
+    .bind(&user.sub)
     .execute(&pool)
     .await?
     .last_insert_rowid();
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ?"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ?"
     ))
     .bind(id)
+    .bind(&user.sub)
     .fetch_one(&pool)
     .await?;
     Ok((StatusCode::CREATED, Json(row)))
@@ -2165,13 +2175,14 @@ async fn create_log(
 
 async fn update_log(
     State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(id): Path<i64>,
     Json(input): Json<LogInput>,
 ) -> ApiResult<Json<LogEntry>> {
     validate(&input)?;
     let result = sqlx::query(
         "UPDATE log_entries SET heard_at = ?, freq_hz = ?, mode = ?, station = ?, rst = ?, \
-         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? WHERE id = ?",
+         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? WHERE id = ? AND owner_sub = ?",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -2184,17 +2195,23 @@ async fn update_log(
     .bind(input.latitude)
     .bind(input.longitude)
     .bind(id)
+    .bind(&user.sub)
     .execute(&pool)
     .await?;
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "log entry not found".into()));
     }
-    get_log(State(pool), Path(id)).await
+    get_log(State(pool), axum::Extension(user), Path(id)).await
 }
 
-async fn delete_log(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    let result = sqlx::query("DELETE FROM log_entries WHERE id = ?")
+async fn delete_log(
+    State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    let result = sqlx::query("DELETE FROM log_entries WHERE id = ? AND owner_sub = ?")
         .bind(id)
+        .bind(&user.sub)
         .execute(&pool)
         .await?;
     if result.rows_affected() == 0 {
@@ -2203,10 +2220,14 @@ async fn delete_log(State(pool): State<SqlitePool>, Path(id): Path<i64>) -> ApiR
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn export_csv(State(pool): State<SqlitePool>) -> ApiResult<Response> {
+async fn export_csv(
+    State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
+) -> ApiResult<Response> {
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries ORDER BY heard_at ASC, id ASC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? ORDER BY heard_at ASC, id ASC"
     ))
+    .bind(&user.sub)
     .fetch_all(&pool)
     .await?;
     Ok((
@@ -2222,10 +2243,14 @@ async fn export_csv(State(pool): State<SqlitePool>) -> ApiResult<Response> {
         .into_response())
 }
 
-async fn export_adif(State(pool): State<SqlitePool>) -> ApiResult<Response> {
+async fn export_adif(
+    State(pool): State<SqlitePool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
+) -> ApiResult<Response> {
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries ORDER BY heard_at ASC, id ASC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? ORDER BY heard_at ASC, id ASC"
     ))
+    .bind(&user.sub)
     .fetch_all(&pool)
     .await?;
     Ok((
@@ -2466,6 +2491,25 @@ async fn main() -> anyhow::Result<()> {
         println!("first run: loaded {}", loaded.join(", "));
     }
 
+    let auth_config = auth::AuthConfig::from_env()?;
+    println!(
+        "auth mode: {}",
+        match auth_config.mode {
+            auth::AuthMode::Standalone => "standalone (single user, no Janus)",
+            auth::AuthMode::Janus => "janus (public read, gated write)",
+        }
+    );
+    let auth_state = auth::AuthState::new(pool.clone(), auth_config);
+    let app = build_app(pool, auth_state);
+
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    println!("bandscope api listening on http://{bind_addr}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn build_app(pool: SqlitePool, auth_state: auth::AuthState) -> Router {
+    let janus_mode = auth_state.config.mode == auth::AuthMode::Janus;
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/allocations", get(list_allocations))
@@ -2519,13 +2563,21 @@ async fn main() -> anyhow::Result<()> {
             "/api/log/{id}",
             get(get_log).put(update_log).delete(delete_log),
         )
-        .layer(CorsLayer::permissive())
-        .with_state(pool);
-
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
-    println!("bandscope api listening on http://{bind_addr}");
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(pool)
+        .merge(auth::auth_routes().with_state(auth_state.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            auth_state,
+            auth::auth_middleware,
+        ));
+    if janus_mode {
+        // Same-origin only: the SPA is served by nginx on this
+        // origin; permissive CORS would let any site ride the
+        // session cookie's ambient authority (CSRF header is the
+        // second wall).
+        app
+    } else {
+        app.layer(CorsLayer::permissive())
+    }
 }
 
 // ---------- tests ----------
@@ -3005,5 +3057,205 @@ mod tests {
             freq_max: None,
         };
         assert_eq!(filter_log(vec![entry()], &query).len(), 0);
+    }
+    // ----- Janus auth: HTTP authorization matrix -----
+
+    async fn auth_test_app(mode: auth::AuthMode) -> (Router, SqlitePool) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let config = auth::AuthConfig {
+            mode,
+            issuer_url: "http://janus.test".into(),
+            internal_url: "http://janus.test".into(),
+            client_id: "bandscope".into(),
+            client_secret: "test-secret".into(),
+            public_url: "http://localhost:8080".into(),
+            cookie_secure: false,
+        };
+        let app = build_app(pool.clone(), auth::AuthState::new(pool.clone(), config));
+        (app, pool)
+    }
+
+    async fn add_session(pool: &SqlitePool, sub: &str, roles: &[&str]) -> (String, String) {
+        let t = 1_700_000_000i64;
+        sqlx::query(
+            "INSERT INTO app_users (sub, username, display_name, colour, roles_json, \
+             first_seen_at, last_login_at) VALUES (?, ?, ?, '#22d3ee', ?, ?, ?)",
+        )
+        .bind(sub)
+        .bind(sub)
+        .bind(sub)
+        .bind(serde_json::json!(roles).to_string())
+        .bind(t)
+        .bind(t)
+        .execute(pool)
+        .await
+        .unwrap();
+        let token = format!("tok-{sub}");
+        let csrf = format!("csrf-{sub}");
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, \
+             last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(auth::hash_token(&token))
+        .bind(sub)
+        .bind(auth::hash_token(&csrf))
+        .bind(t)
+        .bind(4_102_444_800i64) // 2100-01-01
+        .bind(t)
+        .execute(pool)
+        .await
+        .unwrap();
+        (token, csrf)
+    }
+
+    async fn call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        session: Option<&(String, String)>,
+        csrf: bool,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if let Some((token, csrf_token)) = session {
+            builder = builder.header(
+                header::COOKIE,
+                format!("bandscope_session={token}; bandscope_csrf={csrf_token}"),
+            );
+            if csrf {
+                builder = builder.header("x-csrf-token", csrf_token);
+            }
+        }
+        let req = match body {
+            Some(b) => builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(b.to_string()))
+                .unwrap(),
+            None => builder.body(axum::body::Body::empty()).unwrap(),
+        };
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    #[tokio::test]
+    async fn janus_authz_matrix_and_logbook_partitioning() {
+        let (app, pool) = auth_test_app(auth::AuthMode::Janus).await;
+        let reader = add_session(&pool, "reader-sub", &["login", "read"]).await;
+        let editor = add_session(&pool, "editor-sub", &["login", "read", "edit"]).await;
+        let admin = add_session(&pool, "admin-sub", &["admin"]).await;
+        for (owner, station) in [("reader-sub", "VE3READ"), ("editor-sub", "VE3EDIT"), ("local", "VE3LOCAL")] {
+            sqlx::query(
+                "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub) \
+                 VALUES ('2026-12-19T00:00:00Z', 7074000, ?, ?)",
+            )
+            .bind(station)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Public read stays public.
+        assert_eq!(call(&app, "GET", "/api/allocations", None, false, None).await.0, StatusCode::OK);
+        assert_eq!(call(&app, "GET", "/api/glossary", None, false, None).await.0, StatusCode::OK);
+        // Anonymous: personal layer + writes + settings + home are 401.
+        for (m, uri) in [
+            ("GET", "/api/log"),
+            ("GET", "/api/repeaters"),
+            ("GET", "/api/settings/home"),
+            ("GET", "/api/settings/collections"),
+            ("POST", "/api/settings/reset"),
+            ("POST", "/api/glossary"),
+        ] {
+            assert_eq!(call(&app, m, uri, None, false, None).await.0, StatusCode::UNAUTHORIZED, "{m} {uri}");
+        }
+        // Reader: own logbook only, read/write; no reference edits, no settings.
+        let (status, body) = call(&app, "GET", "/api/log", Some(&reader), false, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("VE3READ") && !body.contains("VE3EDIT") && !body.contains("VE3LOCAL"), "{body}");
+        let new_entry = serde_json::json!({"heard_at":"2026-12-19T01:00:00Z","freq_hz":14074000,"station":"VE3NEW"});
+        // CSRF: mutating without header is refused even authenticated.
+        assert_eq!(
+            call(&app, "POST", "/api/log", Some(&reader), false, Some(new_entry.clone())).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/log", Some(&reader), true, Some(new_entry)).await.0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/glossary", Some(&reader), true, Some(serde_json::json!({"slug":"x","term":"X","definition":"y"}))).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(call(&app, "GET", "/api/settings/collections", Some(&reader), false, None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "GET", "/api/settings/home", Some(&reader), false, None).await.0, StatusCode::OK);
+        // Editor edits reference data, not settings.
+        assert_eq!(
+            call(&app, "POST", "/api/glossary", Some(&editor), true, Some(serde_json::json!({"slug":"testterm","term":"Test","definition":"y"}))).await.0,
+            StatusCode::CREATED
+        );
+        assert_eq!(call(&app, "POST", "/api/settings/reset", Some(&editor), true, Some(serde_json::json!({}))).await.0, StatusCode::FORBIDDEN);
+        // Admin reaches settings.
+        assert_eq!(call(&app, "GET", "/api/settings/collections", Some(&admin), false, None).await.0, StatusCode::OK);
+        // Other user's entry by id: 404, no existence leak.
+        let editor_entry_id: i64 = sqlx::query_scalar("SELECT id FROM log_entries WHERE station='VE3EDIT'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            call(&app, "GET", &format!("/api/log/{editor_entry_id}"), Some(&reader), false, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_mode_is_all_open() {
+        let (app, pool) = auth_test_app(auth::AuthMode::Standalone).await;
+        sqlx::query(
+            "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub) \
+             VALUES ('2026-12-19T00:00:00Z', 7074000, 'VE3LOCAL', 'local')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(call(&app, "GET", "/api/log", None, false, None).await.0, StatusCode::OK);
+        assert_eq!(call(&app, "GET", "/api/settings/collections", None, false, None).await.0, StatusCode::OK);
+        let (status, body) = call(&app, "GET", "/api/me", None, false, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("standalone"), "{body}");
+    }
+
+    #[test]
+    fn nginx_proxies_every_backend_route_prefix() {
+        let main = include_str!("main.rs");
+        let auth = include_str!("auth.rs");
+        let nginx = include_str!("../docker/nginx.conf");
+        let mut prefixes = std::collections::BTreeSet::new();
+        for src in [main, auth] {
+            for cap in src.match_indices(".route(\"") {
+                let rest = &src[cap.0 + 8..];
+                if let Some(end) = rest.find('"') {
+                    let path = &rest[..end];
+                    if let Some(first) = path.trim_start_matches('/').split('/').next() {
+                        if !first.is_empty() {
+                            prefixes.insert(first.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        for prefix in &prefixes {
+            assert!(
+                nginx.contains(&format!("/{prefix}/")) || nginx.contains(&format!("({prefix}|")) || nginx.contains(&format!("|{prefix})")) || nginx.contains(&format!("|{prefix}|")),
+                "nginx.conf does not proxy /{prefix}/ (route prefix from code)"
+            );
+        }
     }
 }

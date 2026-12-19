@@ -9,6 +9,34 @@ services:
     environment:
       DATABASE_URL: sqlite:///app/db/bandscope.db?mode=rwc
       DATA_DIR: /app/data
+      # standalone (default) or janus — see README "Authentication".
+      # JANUS_ISSUER_URL is the public issuer browsers see and must
+      # match Janus ISSUER_URL exactly. The api container also calls
+      # Janus server-to-server (discovery/token/JWKS); when the
+      # public issuer is not reachable from inside the container
+      # (e.g. http://localhost:8085 — localhost in here is the
+      # container itself), set JANUS_INTERNAL_URL to a base that is,
+      # e.g. http://host.docker.internal:8085 for Janus published
+      # on the host. Token/JWKS endpoints are rewritten onto it;
+      # authorize/logout/chip links stay on the public issuer.
+      AUTH_MODE: ${AUTH_MODE:-standalone}
+      JANUS_ISSUER_URL: ${JANUS_ISSUER_URL:-}
+      JANUS_INTERNAL_URL: ${JANUS_INTERNAL_URL:-}
+      JANUS_CLIENT_ID: ${JANUS_CLIENT_ID:-bandscope}
+      JANUS_CLIENT_SECRET: ${JANUS_CLIENT_SECRET:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+    # Lets JANUS_INTERNAL_URL=http://host.docker.internal:8085 reach
+    # a Janus published on the host. NOT host-gateway: on Linux that
+    # is the docker0 gateway (172.17.0.1), unreachable from a compose
+    # bridge network — learned the hard way in Janus. The network
+    # subnet/gateway are pinned below so this name points at the
+    # host as seen from inside the container, and a host firewall
+    # rule can name a stable subnet (e.g. accept tcp 8085 from
+    # 172.21.0.0/24). If that subnet collides on your machine, set
+    # BANDSCOPE_SUBNET + BANDSCOPE_GATEWAY together in .env.
+    extra_hosts:
+      - "host.docker.internal:${BANDSCOPE_GATEWAY:-172.21.0.1}"
     volumes:
       - db:/app/db
       - data:/app/data
@@ -20,6 +48,16 @@ services:
       - "${WEB_PORT:-8080}:80"
     depends_on: [api]
     restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        # Pinned so host.docker.internal (the gateway, above) is
+        # stable and known. Recreating the network on first
+        # `docker compose up` after this change is expected.
+        - subnet: ${BANDSCOPE_SUBNET:-172.21.0.0/24}
+          gateway: ${BANDSCOPE_GATEWAY:-172.21.0.1}
 
 volumes:
   db:

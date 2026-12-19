@@ -34,6 +34,7 @@ Recurring design patterns across this and sibling apps are recorded in
 | `DATABASE_URL` | `sqlite://bandscope.db?mode=rwc` (default if unset) |
 | `BIND_ADDR` | API address, default `127.0.0.1:3000` |
 | `DATA_DIR` | Seed/overlay CSV directory, default `data` |
+| `AUTH_MODE` | `standalone` (default) or `janus` — see [Authentication](#authentication) |
 
 ### 2. Start the API (runs migrations and seeds on first start)
 
@@ -54,6 +55,61 @@ Your logbook rows are never touched by seeding.
     cd web
     npm install
     npm run dev          # http://localhost:5173, proxies /api to :3000
+
+## Authentication
+
+Two modes, chosen by `AUTH_MODE`:
+
+- **`standalone`** (default): exactly the single-user app. Free-for-all
+  editing and logbook, no identity server required. A fresh clone just
+  works — this is a feature, not a dev escape hatch.
+- **`janus`**: Bandscope becomes a client of
+  [Janus](https://github.com/marsairforce/janus), the fleet login page.
+  The reference half (spectrum explorer, shortwave guide, band
+  reference, modes, regions, glossary, codes, notable frequencies)
+  stays **public read**. The personal layer requires login: each user
+  gets their own station logbook (read/write even with read-level
+  access; nobody sees anyone else's), repeaters and home location are
+  login-only (home coordinates are never public), reference-data edits
+  need the `edit` role, and Settings + home-location changes need
+  `admin`.
+
+Register Bandscope in Janus (Admin → Applications): confidential
+client `bandscope`, redirect URI `{PUBLIC_URL}/auth/callback`,
+post-logout redirect `{PUBLIC_URL}/`, boilerplate roles
+`login/read/edit/admin/api` ticked. Role mapping: `read` = personal
+logbook + personal-layer read, `edit` = reference-data edits,
+`admin` = Settings and home location, `api` = future API-key gate.
+Grant yourself `admin` in the Access matrix, put the client secret in
+`.env` (`JANUS_CLIENT_SECRET`, never in git), set `AUTH_MODE=janus`,
+`JANUS_ISSUER_URL`, and `PUBLIC_URL`, and restart.
+
+`JANUS_ISSUER_URL` is the public issuer — exactly Janus's
+`ISSUER_URL`, as browsers see it. Bandscope's api also calls Janus
+server-to-server (discovery, token exchange, JWKS). If the public
+issuer is not reachable from inside the api container — the usual
+local case, where the issuer is `http://localhost:8085` but
+`localhost` inside the container is the container itself — set
+`JANUS_INTERNAL_URL` to a base that is reachable, e.g.
+`http://host.docker.internal:8085` when Janus is published on the
+host (compose pins its network to `172.21.0.0/24` and maps that
+name to the gateway, the same shape Janus uses — `host-gateway`
+is the docker0 address and unreachable from a compose bridge).
+Discovery is
+fetched via the internal base and must still name the public
+issuer; token/JWKS endpoints are rewritten onto the internal base,
+while authorize, logout, and user-chip links stay public. If login
+says "Cannot reach Janus", the detail beside it names the failing
+call — check the internal URL from inside the container and any
+host firewall rules for the docker bridge (the pinned subnet
+exists so a rule can accept tcp 8085 from `172.21.0.0/24`
+specifically, rather than opening Janus to every bridge).
+
+Pre-Janus logbook entries belong to the standalone `local` owner; the
+first `admin` login claims them automatically. Identity items in the
+user chip (Profile, API keys, Sessions) deep-link to Janus — Janus
+owns identity, Bandscope never duplicates the profile screen. Clubs
+with shared club logbooks are Phase B, designed but not built.
 
 ## Pages
 

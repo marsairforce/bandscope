@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
@@ -60,6 +61,12 @@
 		showForm = false;
 	}
 </script>
+
+{#if auth.loaded && isJanus() && !currentUser()}
+	<h1>Login required</h1>
+	<p class="muted">Your station logbook is personal — log in with Janus to see and edit your own log.</p>
+	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+{:else}
 
 <h1>Station Logbook</h1>
 <p class="muted">
@@ -160,6 +167,8 @@
 		</div>
 	{/if}
 </section>
+
+{/if}
 
 <style>
 	.toolbar {
