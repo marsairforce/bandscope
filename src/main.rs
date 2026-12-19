@@ -3070,6 +3070,7 @@ mod tests {
         let config = auth::AuthConfig {
             mode,
             issuer_url: "http://janus.test".into(),
+            internal_url: "http://janus.test".into(),
             client_id: "bandscope".into(),
             client_secret: "test-secret".into(),
             public_url: "http://localhost:8080".into(),

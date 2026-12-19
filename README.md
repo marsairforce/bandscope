@@ -84,6 +84,27 @@ Grant yourself `admin` in the Access matrix, put the client secret in
 `.env` (`JANUS_CLIENT_SECRET`, never in git), set `AUTH_MODE=janus`,
 `JANUS_ISSUER_URL`, and `PUBLIC_URL`, and restart.
 
+`JANUS_ISSUER_URL` is the public issuer — exactly Janus's
+`ISSUER_URL`, as browsers see it. Bandscope's api also calls Janus
+server-to-server (discovery, token exchange, JWKS). If the public
+issuer is not reachable from inside the api container — the usual
+local case, where the issuer is `http://localhost:8085` but
+`localhost` inside the container is the container itself — set
+`JANUS_INTERNAL_URL` to a base that is reachable, e.g.
+`http://host.docker.internal:8085` when Janus is published on the
+host (compose pins its network to `172.21.0.0/24` and maps that
+name to the gateway, the same shape Janus uses — `host-gateway`
+is the docker0 address and unreachable from a compose bridge).
+Discovery is
+fetched via the internal base and must still name the public
+issuer; token/JWKS endpoints are rewritten onto the internal base,
+while authorize, logout, and user-chip links stay public. If login
+says "Cannot reach Janus", the detail beside it names the failing
+call — check the internal URL from inside the container and any
+host firewall rules for the docker bridge (the pinned subnet
+exists so a rule can accept tcp 8085 from `172.21.0.0/24`
+specifically, rather than opening Janus to every bridge).
+
 Pre-Janus logbook entries belong to the standalone `local` owner; the
 first `admin` login claims them automatically. Identity items in the
 user chip (Profile, API keys, Sessions) deep-link to Janus — Janus

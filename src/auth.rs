@@ -44,7 +44,16 @@ pub enum AuthMode {
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     pub mode: AuthMode,
+    /// Public issuer: what browsers see, what `iss` must equal, and
+    /// where chip deep-links point. Must match Janus `ISSUER_URL`.
     pub issuer_url: String,
+    /// Server-to-server base for discovery/token/JWKS. Defaults to
+    /// the issuer; set `JANUS_INTERNAL_URL` when the public issuer
+    /// is not reachable from inside this container (the classic
+    /// case: issuer `http://localhost:8085` is the browser's host,
+    /// but `localhost` inside the api container is itself — use
+    /// `http://host.docker.internal:8085` there instead).
+    pub internal_url: String,
     pub client_id: String,
     pub client_secret: String,
     pub public_url: String,
@@ -62,9 +71,15 @@ impl AuthConfig {
             "janus" => AuthMode::Janus,
             other => anyhow::bail!("AUTH_MODE must be standalone or janus, got '{other}'"),
         };
+        let issuer_url = env_trim("JANUS_ISSUER_URL");
+        let internal_url = {
+            let v = env_trim("JANUS_INTERNAL_URL");
+            if v.is_empty() { issuer_url.clone() } else { v }
+        };
         let cfg = Self {
             mode,
-            issuer_url: env_trim("JANUS_ISSUER_URL"),
+            issuer_url,
+            internal_url,
             client_id: std::env::var("JANUS_CLIENT_ID").unwrap_or_else(|_| "bandscope".into()),
             client_secret: std::env::var("JANUS_CLIENT_SECRET").unwrap_or_default(),
             public_url: env_trim("PUBLIC_URL"),
@@ -383,21 +398,53 @@ pub async fn auth_middleware(
 
 // ---------- OIDC ----------
 
+/// Rewrite a discovery endpoint from the public issuer origin to
+/// the internal base, for endpoints this server calls itself
+/// (token, JWKS). Browser-facing endpoints (authorize, end-session)
+/// keep the public origin. Endpoints not under the issuer are left
+/// untouched.
+fn rewrite_to_internal(endpoint: &str, issuer: &str, internal: &str) -> String {
+    if internal == issuer {
+        return endpoint.to_string();
+    }
+    match endpoint.strip_prefix(issuer) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{internal}{rest}")
+        }
+        _ => endpoint.to_string(),
+    }
+}
+
 async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> {
     if !force {
         if let Some(d) = state.discovery.read().await.clone() {
             return Ok(d);
         }
     }
+    // Fetch via the internal base (reachable from this container),
+    // but the document must still name the public issuer — that is
+    // the identity tokens are checked against.
     let url = format!(
         "{}/.well-known/openid-configuration",
-        state.config.issuer_url
+        state.config.internal_url
     );
     let text = reqwest::get(&url).await?.error_for_status()?.text().await?;
     let mut disc: Discovery = serde_json::from_str(&text)?;
     anyhow::ensure!(
         disc.issuer.trim_end_matches('/') == state.config.issuer_url,
-        "discovery issuer mismatch"
+        "discovery issuer mismatch: Janus says '{}', JANUS_ISSUER_URL is '{}'",
+        disc.issuer,
+        state.config.issuer_url
+    );
+    disc.token_endpoint = rewrite_to_internal(
+        &disc.token_endpoint,
+        &state.config.issuer_url,
+        &state.config.internal_url,
+    );
+    disc.jwks_uri = rewrite_to_internal(
+        &disc.jwks_uri,
+        &state.config.issuer_url,
+        &state.config.internal_url,
     );
     let jwks_text = reqwest::get(&disc.jwks_uri)
         .await?
@@ -855,6 +902,39 @@ mod tests {
         let signing = format!("{header}.{payload}");
         let sig = key.sign(signing.as_bytes());
         format!("{signing}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+    }
+
+    #[test]
+    fn internal_endpoint_rewrite() {
+        // Public issuer is the browser's localhost; server-to-server
+        // calls go via the host gateway instead.
+        assert_eq!(
+            rewrite_to_internal(
+                "http://localhost:8085/token",
+                "http://localhost:8085",
+                "http://host.docker.internal:8085"
+            ),
+            "http://host.docker.internal:8085/token"
+        );
+        // No internal override: untouched.
+        assert_eq!(
+            rewrite_to_internal(
+                "http://localhost:8085/jwks",
+                "http://localhost:8085",
+                "http://localhost:8085"
+            ),
+            "http://localhost:8085/jwks"
+        );
+        // Endpoint under a different origin: untouched, and a mere
+        // string prefix (localhost:80855) must not match.
+        assert_eq!(
+            rewrite_to_internal(
+                "http://localhost:80855/token",
+                "http://localhost:8085",
+                "http://host.docker.internal:8085"
+            ),
+            "http://localhost:80855/token"
+        );
     }
 
     #[test]

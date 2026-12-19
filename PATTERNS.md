@@ -334,6 +334,21 @@ Periodic Lab copies this shape next.
 identity server) and no public read. Bandscope home-location GET is
 any-granted-user (guide/repeaters derive from it), writes admin-only.
 
+**Lesson (same day, pre-test audit).** One issuer URL is not enough
+in Docker: the public issuer (`http://localhost:8085`) is the
+browser's host, but the consumer's api container calling discovery/
+token/JWKS at that address reaches itself, and pointing the issuer
+at `host.docker.internal` instead breaks the `iss` check and chip
+links. Split them: `JANUS_ISSUER_URL` public (iss validation,
+authorize/logout, deep-links), optional `JANUS_INTERNAL_URL` for
+server-to-server calls, discovery fetched internally but required
+to name the public issuer, token/JWKS endpoints rewritten onto
+the internal base. Compose side mirrors Janus: pinned subnet/
+gateway (Bandscope `172.21.0.0/24`, Janus `172.20.0.0/24` — each
+app its own, so firewall rules can name one app), `extra_hosts`
+pointing `host.docker.internal` at that gateway, never
+`host-gateway`. Periodic Lab copies this too, with its own subnet.
+
 ## 2026-12-19 — Fleet user chip: consistent button, identity deep-links to Janus
 
 **Pattern.** Every fleet app gets the same user-chip pull-down
