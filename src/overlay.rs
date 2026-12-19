@@ -14,7 +14,7 @@
 use anyhow::{Context, bail};
 use serde::Serialize;
 use sqlx::Row as SqlxRow;
-use sqlx::SqlitePool;
+use crate::db::Pool;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -521,7 +521,7 @@ fn get_opt_f64(row: &Row, col: &str) -> Option<f64> {
     get(row, col).trim().parse().ok()
 }
 
-pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Result<Vec<Row>> {
+pub async fn read_db_rows(pool: &Pool, def: &CollectionDef) -> anyhow::Result<Vec<Row>> {
     let mut rows = Vec::new();
     match def.name {
         "allocations" => {
@@ -690,7 +690,7 @@ pub async fn read_db_rows(pool: &SqlitePool, def: &CollectionDef) -> anyhow::Res
 }
 
 pub async fn replace_db_rows(
-    pool: &SqlitePool,
+    pool: &Pool,
     def: &CollectionDef,
     rows: &[Row],
 ) -> anyhow::Result<()> {
@@ -703,14 +703,14 @@ pub async fn replace_db_rows(
         let deleted = if is_deleted(row) { 1_i64 } else { 0 };
         match def.name {
             "allocations" => {
-                sqlx::query("INSERT INTO allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region, source, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO allocations (name, lane, freq_low_hz, freq_high_hz, modes, description, region, source, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
                     .bind(get(row, "name")).bind(get(row, "lane"))
                     .bind(get_f64(row, "freq_low_hz")).bind(get_f64(row, "freq_high_hz"))
                     .bind(get(row, "modes")).bind(get(row, "description")).bind(get(row, "region"))
                     .bind(source).bind(deleted).execute(&mut *tx).await?;
             }
             "receivers" => {
-                sqlx::query("INSERT INTO receivers (name, notes, ranges_json, source, deleted) VALUES (?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO receivers (name, notes, ranges_json, source, deleted) VALUES ($1, $2, $3, $4, $5)")
                     .bind(get(row, "name")).bind(get(row, "notes")).bind(get(row, "ranges_json"))
                     .bind(source).bind(deleted).execute(&mut *tx).await?;
             }
@@ -719,7 +719,7 @@ pub async fn replace_db_rows(
                     let v = get(row, col).trim();
                     if ["poor", "fair", "good", "excellent"].contains(&v) { v } else { "fair" }
                 };
-                sqlx::query("INSERT INTO shortwave_bands (name, freq_low_hz, freq_high_hz, mode, note, day_rating, night_rating, propagation_note, source, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO shortwave_bands (name, freq_low_hz, freq_high_hz, mode, note, day_rating, night_rating, propagation_note, source, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
                     .bind(get(row, "name")).bind(get_f64(row, "freq_low_hz"))
                     .bind(get_f64(row, "freq_high_hz")).bind(get(row, "mode")).bind(get(row, "note"))
                     .bind(rating("day_rating")).bind(rating("night_rating"))
@@ -728,7 +728,7 @@ pub async fn replace_db_rows(
             }
             "notable" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO notable_frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, retired_as_of, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO notable_frequencies (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, retired_as_of, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)")
                     .bind(get(row, "slug")).bind(get(row, "name")).bind(get_f64(row, "freq_hz"))
                     .bind(get(row, "mode")).bind(get(row, "category")).bind(get(row, "location"))
                     .bind(get(row, "description")).bind(get(row, "schedule"))
@@ -738,7 +738,7 @@ pub async fn replace_db_rows(
             }
             "modes" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO modes (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO modes (slug, name, abbreviation, category, bandwidth, where_used, description, demodulator, notes, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)")
                     .bind(get(row, "slug")).bind(get(row, "name")).bind(get(row, "abbreviation"))
                     .bind(get(row, "category")).bind(get(row, "bandwidth")).bind(get(row, "where_used"))
                     .bind(get(row, "description")).bind(get(row, "demodulator")).bind(get(row, "notes"))
@@ -746,14 +746,14 @@ pub async fn replace_db_rows(
             }
             "countries" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO countries (code, name, region, regulator, reference_url, notes, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO countries (code, name, region, regulator, reference_url, notes, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
                     .bind(get(row, "code")).bind(get(row, "name")).bind(get(row, "region"))
                     .bind(get(row, "regulator")).bind(get(row, "reference_url")).bind(get(row, "notes"))
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             "repeaters" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO repeaters (slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, city, province_state, country, latitude, longitude, sponsor, notes, retired_as_of, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO repeaters (slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, city, province_state, country, latitude, longitude, sponsor, notes, retired_as_of, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)")
                     .bind(get(row, "slug")).bind(get(row, "callsign"))
                     .bind(get_f64(row, "output_freq_hz")).bind(get_f64(row, "offset_hz"))
                     .bind(get_opt_f64(row, "tone_hz")).bind(get(row, "mode"))
@@ -765,7 +765,7 @@ pub async fn replace_db_rows(
             }
             "codes" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO codes (slug, kind, code, meaning, detail, sort_order, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO codes (slug, kind, code, meaning, detail, sort_order, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
                     .bind(get(row, "slug")).bind(get(row, "kind")).bind(get(row, "code"))
                     .bind(get(row, "meaning")).bind(get(row, "detail"))
                     .bind(get(row, "sort_order").parse::<i64>().unwrap_or(0))
@@ -773,14 +773,14 @@ pub async fn replace_db_rows(
             }
             "glossary" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO glossary (slug, term, category, definition, see_also, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO glossary (slug, term, category, definition, see_also, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
                     .bind(get(row, "slug")).bind(get(row, "term")).bind(get(row, "category"))
                     .bind(get(row, "definition")).bind(get(row, "see_also"))
                     .bind(source).bind(locked).bind(deleted).execute(&mut *tx).await?;
             }
             "references" => {
                 let locked: i64 = get(row, "_locked").parse().unwrap_or(0);
-                sqlx::query("INSERT INTO external_references (slug, title, publisher, url, authority, last_checked, category, source, locked, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                sqlx::query("INSERT INTO external_references (slug, title, publisher, url, authority, last_checked, category, source, locked, deleted) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
                     .bind(get(row, "slug")).bind(get(row, "title")).bind(get(row, "publisher"))
                     .bind(get(row, "url")).bind(get(row, "authority")).bind(get(row, "last_checked"))
                     .bind({ let v = get(row, "category").trim(); if v.is_empty() { "regulators" } else { v } })
@@ -810,11 +810,11 @@ pub struct CollectionStatus {
 }
 
 async fn state_row(
-    pool: &SqlitePool,
+    pool: &Pool,
     name: &str,
 ) -> anyhow::Result<(Option<i64>, Option<i64>, String)> {
     let row = sqlx::query_as::<_, (Option<i64>, Option<i64>, String)>(
-        "SELECT last_export_unix, last_reload_unix, exported_hash FROM collection_state WHERE collection = ?",
+        "SELECT last_export_unix, last_reload_unix, exported_hash FROM collection_state WHERE collection = $1",
     )
     .bind(name)
     .fetch_optional(pool)
@@ -823,7 +823,7 @@ async fn state_row(
 }
 
 pub async fn touch_state(
-    pool: &SqlitePool,
+    pool: &Pool,
     def: &CollectionDef,
     exported: bool,
     reloaded: bool,
@@ -833,7 +833,7 @@ pub async fn touch_state(
     let now = now_unix();
     sqlx::query(
         "INSERT INTO collection_state (collection, last_export_unix, last_reload_unix, exported_hash) \
-         VALUES (?, ?, ?, ?) ON CONFLICT(collection) DO UPDATE SET \
+         VALUES ($1, $2, $3, $4) ON CONFLICT(collection) DO UPDATE SET \
            last_export_unix = COALESCE(excluded.last_export_unix, collection_state.last_export_unix), \
            last_reload_unix = COALESCE(excluded.last_reload_unix, collection_state.last_reload_unix), \
            exported_hash = excluded.exported_hash",
@@ -847,7 +847,7 @@ pub async fn touch_state(
     Ok(())
 }
 
-pub async fn status(pool: &SqlitePool, dir: &Path, def: &CollectionDef) -> anyhow::Result<CollectionStatus> {
+pub async fn status(pool: &Pool, dir: &Path, def: &CollectionDef) -> anyhow::Result<CollectionStatus> {
     let db = read_db_rows(pool, def).await?;
     let merged = load_merged(dir, def)?;
     let diff = diff_rows(def, &db, &merged);
@@ -871,7 +871,7 @@ pub async fn status(pool: &SqlitePool, dir: &Path, def: &CollectionDef) -> anyho
 
 /// First-run only: load seed+overlay into empty tables. Existing
 /// tables are never touched at startup.
-pub async fn seed_if_empty(pool: &SqlitePool, dir: &Path) -> anyhow::Result<Vec<String>> {
+pub async fn seed_if_empty(pool: &Pool, dir: &Path) -> anyhow::Result<Vec<String>> {
     let mut loaded = Vec::new();
     for def in COLLECTIONS {
         let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {}", def.table))
@@ -881,7 +881,7 @@ pub async fn seed_if_empty(pool: &SqlitePool, dir: &Path) -> anyhow::Result<Vec<
         // exists) stays empty: Reset of a header-only seed (repeaters)
         // must not resurrect the overlay on next startup.
         let initialized: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM collection_state WHERE collection = ?",
+            "SELECT COUNT(*) FROM collection_state WHERE collection = $1",
         )
         .bind(def.name)
         .fetch_one(pool)
@@ -904,7 +904,7 @@ pub async fn seed_if_empty(pool: &SqlitePool, dir: &Path) -> anyhow::Result<Vec<
 /// by a reload (Reset is the deliberate discard). Precedence:
 /// seed file < overlay file < DB user rows.
 pub async fn reload_target(
-    pool: &SqlitePool,
+    pool: &Pool,
     dir: &Path,
     def: &CollectionDef,
 ) -> anyhow::Result<Vec<Row>> {
@@ -918,7 +918,7 @@ pub async fn reload_target(
 }
 
 pub async fn reload_preview(
-    pool: &SqlitePool,
+    pool: &Pool,
     dir: &Path,
     def: &CollectionDef,
 ) -> anyhow::Result<Diff> {
@@ -930,7 +930,7 @@ pub async fn reload_preview(
 /// DB vs files as-is (what `check` reports): unexported user edits
 /// count as differences here, unlike reload preview.
 pub async fn check_diff(
-    pool: &SqlitePool,
+    pool: &Pool,
     dir: &Path,
     def: &CollectionDef,
 ) -> anyhow::Result<Diff> {
@@ -939,7 +939,7 @@ pub async fn check_diff(
     Ok(diff_rows(def, &db, &merged))
 }
 
-pub async fn reload(pool: &SqlitePool, dir: &Path, def: &CollectionDef) -> anyhow::Result<Diff> {
+pub async fn reload(pool: &Pool, dir: &Path, def: &CollectionDef) -> anyhow::Result<Diff> {
     let diff = reload_preview(pool, dir, def).await?;
     let target = reload_target(pool, dir, def).await?;
     replace_db_rows(pool, def, &target).await?;
@@ -948,7 +948,7 @@ pub async fn reload(pool: &SqlitePool, dir: &Path, def: &CollectionDef) -> anyho
 }
 
 /// Destructive: seed file only, overlay ignored.
-pub async fn reset(pool: &SqlitePool, dir: &Path, def: &CollectionDef) -> anyhow::Result<usize> {
+pub async fn reset(pool: &Pool, dir: &Path, def: &CollectionDef) -> anyhow::Result<usize> {
     let seed = read_seed_rows(dir, def)?;
     let rows = merge_rows(def, seed, Vec::new());
     let n = rows.len();
@@ -968,7 +968,7 @@ pub struct ExportResult {
 }
 
 pub async fn export(
-    pool: &SqlitePool,
+    pool: &Pool,
     dir: &Path,
     def: &CollectionDef,
     mode: &str,
@@ -1017,7 +1017,7 @@ pub async fn export(
 /// Flatten overlay into the seed file: merged visible rows become the
 /// new seed, overlay file removed, DB updated to match (all seed).
 pub async fn apply_overlay(
-    pool: &SqlitePool,
+    pool: &Pool,
     dir: &Path,
     def: &CollectionDef,
 ) -> anyhow::Result<ExportResult> {

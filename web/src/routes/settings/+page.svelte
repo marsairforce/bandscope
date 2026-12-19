@@ -31,6 +31,9 @@
 		restoreNotable,
 		restoreRepeater,
 		setHome,
+		backendMigrate,
+		backendTest,
+		fetchBackendStatus,
 		settingsExport,
 		settingsReload,
 		settingsReset,
@@ -43,6 +46,8 @@
 		type CodeInput,
 		type CodeKind,
 		type CollectionDiff,
+		type BackendMigrationResult,
+		type BackendStatus,
 		type CollectionStatus,
 		type GlossaryCategory,
 		type GlossaryInput,
@@ -313,6 +318,7 @@
 		if (!isAdmin()) return;
 		try {
 			await refresh();
+			await refreshBackendStatus();
 		} catch (e) {
 			error = String(e);
 		}
@@ -407,6 +413,91 @@
 			const r = await settingsReset(collection);
 			return `Reset ${collection} to seed (${r.results[0].rows} rows).`;
 		});
+	}
+
+	// ---- backend migration wizard ----
+	// Move Bandscope's data to a different database (typically
+	// SQLite -> your own PostgreSQL). The wizard tests and
+	// migrates, then shows the DATABASE_URL to put in the
+	// environment; Bandscope never writes .env itself (in
+	// Kubernetes that value is a Helm secret). Sessions do not
+	// migrate: everyone logs in again on the new backend.
+	let backendStatus = $state<BackendStatus | null>(null);
+	let backendBusy = $state('');
+	let backendError = $state('');
+	let backendTestResult = $state('');
+	let backendResult = $state<BackendMigrationResult | null>(null);
+	let backendReveal = $state(false);
+	let backendCopied = $state(false);
+	let backendForm = $state({
+		kind: 'postgres' as 'postgres' | 'sqlite',
+		host: 'host.docker.internal',
+		port: 5432,
+		database: 'app_dev',
+		// Dedicated schema inside the database, for shared-database
+		// deployments (e.g. database app_dev, schema bandscope).
+		// Bandscope only ever inspects/wipes inside this schema.
+		// Blank = public.
+		schema: 'bandscope',
+		username: 'bandscope',
+		password: '',
+		sqlite_path: '/app/db/bandscope.db'
+	});
+	let backendWipe = $state(false);
+	let backendConfirm = $state('');
+
+	async function refreshBackendStatus() {
+		try {
+			backendStatus = await fetchBackendStatus();
+		} catch {
+			backendStatus = null;
+		}
+	}
+
+	async function backendTestConnect() {
+		backendError = '';
+		backendTestResult = '';
+		backendResult = null;
+		backendBusy = 'test';
+		try {
+			const r = await backendTest({ ...backendForm, port: Number(backendForm.port) });
+			backendTestResult = `Connection OK: ${r.target}`;
+		} catch (e) {
+			backendError = e instanceof Error ? e.message : String(e);
+		} finally {
+			backendBusy = '';
+		}
+	}
+
+	async function backendRunMigrate() {
+		backendError = '';
+		backendTestResult = '';
+		backendResult = null;
+		backendReveal = false;
+		backendCopied = false;
+		backendBusy = 'migrate';
+		try {
+			backendResult = await backendMigrate(
+				{ ...backendForm, port: Number(backendForm.port) },
+				backendWipe,
+				backendConfirm
+			);
+			// Target credentials have done their job; don't keep
+			// them sitting in the form.
+			backendForm.password = '';
+			backendConfirm = '';
+			await refreshBackendStatus();
+		} catch (e) {
+			backendError = e instanceof Error ? e.message : String(e);
+		} finally {
+			backendBusy = '';
+		}
+	}
+
+	async function backendCopyEnv() {
+		if (!backendResult) return;
+		await navigator.clipboard.writeText(backendResult.env_assignment);
+		backendCopied = true;
 	}
 
 	async function exportMode(collection: string, mode: 'overlay' | 'seed') {
@@ -964,6 +1055,126 @@
 	</table>
 </section>
 
+
+<section class="panel">
+	<h2>Database backend</h2>
+	<p class="muted small">
+		Move Bandscope's data to a different database — typically from the SQLite starting point to
+		your own PostgreSQL. The wizard tests and migrates, then tells you what to update; Bandscope
+		never writes <span class="mono">.env</span> (in Kubernetes that value is a Helm secret).
+		Sessions do not migrate: everyone logs in again on the new backend. Seed and
+		<span class="mono">*-user.csv</span> overlay files are untouched, and Reload seed data keeps
+		working after the switch. CLI twin: <span class="mono">bandscope test-db / migrate-db</span>.
+	</p>
+	{#if backendStatus}
+		<p>
+			<strong>Current backend:</strong> <span class="mono">{backendStatus.current.display}</span>
+			{#if backendStatus.maintenance}<span class="badge dirty">maintenance mode</span>{/if}
+		</p>
+	{/if}
+	{#if backendError}<p class="error">{backendError}</p>{/if}
+	{#if backendTestResult}<p class="notice">{backendTestResult}</p>{/if}
+	<form
+		class="edit-form"
+		onsubmit={(e) => {
+			e.preventDefault();
+			backendRunMigrate();
+		}}
+	>
+		<label>
+			Database type
+			<select bind:value={backendForm.kind}>
+				<option value="postgres">PostgreSQL (your own server)</option>
+				<option value="sqlite">SQLite file</option>
+			</select>
+		</label>
+		{#if backendForm.kind === 'postgres'}
+			<label>Host <input bind:value={backendForm.host} autocomplete="off" /></label>
+			<label>Port <input type="number" bind:value={backendForm.port} /></label>
+			<label>Database name <input bind:value={backendForm.database} autocomplete="off" /></label>
+			<label>
+				Schema (inside the database; blank = public)
+				<input bind:value={backendForm.schema} autocomplete="off" />
+			</label>
+			<label>Username <input bind:value={backendForm.username} autocomplete="off" /></label>
+			<label>
+				Password
+				<input type="password" bind:value={backendForm.password} autocomplete="new-password" />
+			</label>
+			<p class="muted small wide">
+				From inside Docker, <span class="mono">host.docker.internal</span> reaches PostgreSQL
+				running on the host. The database and user must already exist; the schema is created by
+				Migrate if missing, and Bandscope only ever touches tables inside it — safe in a shared
+				database like <span class="mono">app_dev</span> (least privilege: the app user needs
+				CONNECT on the database and ownership of its schema, nothing more).
+			</p>
+		{:else}
+			<label class="wide">
+				SQLite file path (inside the container / on the server)
+				<input bind:value={backendForm.sqlite_path} autocomplete="off" />
+			</label>
+		{/if}
+		<label class="wide">
+			<span>
+				<input type="checkbox" bind:checked={backendWipe} style="width:auto" />
+				Wipe the target first if it is non-empty (destroys its data)
+			</span>
+		</label>
+		{#if backendWipe}
+			<label>
+				Type WIPE to confirm
+				<input bind:value={backendConfirm} autocomplete="off" placeholder="WIPE" />
+			</label>
+		{/if}
+		<div class="wide">
+			<button type="button" disabled={backendBusy !== ''} onclick={backendTestConnect}>
+				{backendBusy === 'test' ? 'Testing…' : 'Test connect'}
+			</button>
+			<button
+				class="primary"
+				type="submit"
+				disabled={backendBusy !== '' || (backendWipe && backendConfirm.trim() !== 'WIPE')}
+			>
+				{backendBusy === 'migrate' ? 'Migrating… (writes paused)' : 'Migrate'}
+			</button>
+		</div>
+		<p class="muted small wide">
+			Migration pauses writes (maintenance mode, 503) while it copies, verifies row counts, and
+			leaves the old database untouched as a fallback. A non-empty target is refused unless you
+			confirm the wipe above.
+		</p>
+	</form>
+	{#if backendResult}
+		<h3>Database migration complete</h3>
+		<p>Copied to <span class="mono">{backendResult.target}</span>:</p>
+		<table>
+			<thead><tr><th>Table</th><th>Rows</th></tr></thead>
+			<tbody>
+				{#each backendResult.counts as c (c.table)}
+					<tr><td class="mono">{c.table}</td><td>{c.rows}</td></tr>
+				{/each}
+			</tbody>
+		</table>
+		<p>Please update your environment to:</p>
+		<pre class="secret">{backendReveal
+				? backendResult.env_assignment
+				: backendResult.env_assignment_masked}</pre>
+		<div>
+			<button type="button" onclick={() => (backendReveal = !backendReveal)}>
+				{backendReveal ? 'Hide' : 'Reveal'}
+			</button>
+			<button type="button" onclick={backendCopyEnv}>
+				{backendCopied ? 'Copied ✓' : 'Copy'}
+			</button>
+		</div>
+		<ul class="muted small">
+			{#each backendResult.warnings as w (w)}
+				<li>{w}</li>
+			{/each}
+		</ul>
+	{/if}
+</section>
+
 {/if}
 
 <style>
@@ -1028,6 +1239,13 @@
 	}
 	.edit-form .wide {
 		grid-column: 1 / -1;
+	}
+	.secret {
+		white-space: pre-wrap;
+		word-break: break-all;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 0.6rem 0.8rem;
 	}
 	button.danger {
 		color: var(--danger);

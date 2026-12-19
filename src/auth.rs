@@ -8,7 +8,7 @@
 //!
 //! Rust note for Travis: authorization lives in ONE middleware that
 //! classifies (method, path) -> Requirement and inserts a
-//! `CurrentUser` extension. Handlers keep taking `State<SqlitePool>`
+//! `CurrentUser` extension. Handlers keep taking `State<Pool>` (the Any pool, src/db.rs)
 //! as before; only the logbook handlers also take the extension.
 //! That avoided rewriting every handler signature to carry auth.
 
@@ -24,7 +24,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use crate::db::Pool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -165,7 +165,7 @@ impl CurrentUser {
 
 #[derive(Clone)]
 pub struct AuthState {
-    pub pool: SqlitePool,
+    pub pool: Pool,
     pub config: Arc<AuthConfig>,
     discovery: Arc<RwLock<Option<Discovery>>>,
     /// Positive API-key introspection results, keyed by SHA-256 of
@@ -181,7 +181,7 @@ pub struct AuthState {
 }
 
 impl AuthState {
-    pub fn new(pool: SqlitePool, config: AuthConfig) -> Self {
+    pub fn new(pool: Pool, config: AuthConfig) -> Self {
         Self {
             pool,
             config: Arc::new(config),
@@ -275,7 +275,7 @@ impl AuthState {
         // Enrich from the local side table when this user has ever
         // logged in through the browser; an API-only user still works.
         let local: Option<(String, String, Option<String>, String)> = sqlx::query_as(
-            "SELECT username, display_name, picture, colour FROM app_users WHERE sub = ?",
+            "SELECT username, display_name, picture, colour FROM app_users WHERE sub = $1",
         )
         .bind(&sub)
         .fetch_optional(&self.pool)
@@ -478,7 +478,7 @@ async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(Curr
         sqlx::query_as(
             "SELECT s.sub, u.username, u.display_name, u.picture, u.colour, u.roles_json, \
              s.csrf_hash, s.expires_at FROM sessions s JOIN app_users u ON u.sub = s.sub \
-             WHERE s.token_hash = ?",
+             WHERE s.token_hash = $1",
         )
         .bind(hash_token(&token))
         .fetch_optional(&state.pool)
@@ -486,13 +486,13 @@ async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(Curr
         .ok()?;
     let (sub, username, display_name, picture, colour, roles_json, csrf_hash, expires_at) = row?;
     if expires_at <= now() {
-        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(hash_token(&token))
             .execute(&state.pool)
             .await;
         return None;
     }
-    let _ = sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+    let _ = sqlx::query("UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2")
         .bind(now())
         .bind(hash_token(&token))
         .execute(&state.pool)
@@ -765,13 +765,13 @@ async fn login(State(state): State<AuthState>) -> Response {
     let verifier = random_token();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let t = now();
-    let _ = sqlx::query("DELETE FROM auth_flows WHERE expires_at <= ?")
+    let _ = sqlx::query("DELETE FROM auth_flows WHERE expires_at <= $1")
         .bind(t)
         .execute(&state.pool)
         .await;
     if let Err(e) = sqlx::query(
         "INSERT INTO auth_flows (state_hash, nonce, code_verifier, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(hash_token(&flow_state))
     .bind(&nonce)
@@ -812,7 +812,7 @@ async fn callback(
     };
     // Single-use flow row: delete as we read it.
     let flow: Option<(String, String, i64)> = sqlx::query_as(
-        "DELETE FROM auth_flows WHERE state_hash = ? RETURNING nonce, code_verifier, expires_at",
+        "DELETE FROM auth_flows WHERE state_hash = $1 RETURNING nonce, code_verifier, expires_at",
     )
     .bind(hash_token(flow_state))
     .fetch_optional(&state.pool)
@@ -906,7 +906,7 @@ async fn callback(
     let t = now();
     let upsert = sqlx::query(
         "INSERT INTO app_users (sub, username, display_name, picture, colour, roles_json, \
-         first_seen_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         first_seen_at, last_login_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          ON CONFLICT(sub) DO UPDATE SET username = excluded.username, \
            display_name = excluded.display_name, picture = excluded.picture, \
            colour = excluded.colour, roles_json = excluded.roles_json, \
@@ -941,7 +941,7 @@ async fn callback(
     let csrf_token = random_token();
     if let Err(e) = sqlx::query(
         "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, last_seen_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(hash_token(&session_token))
     .bind(&claims.sub)
@@ -976,9 +976,9 @@ async fn callback(
 /// becomes the adopter too, so shared/club views can show "Logged
 /// by" instead of nobody; a non-'local' author is preserved, and
 /// rows owned by anyone else (or club rows) are untouched.
-async fn adopt_pre_janus_entries(pool: &SqlitePool, adopter_sub: &str) -> sqlx::Result<u64> {
+async fn adopt_pre_janus_entries(pool: &Pool, adopter_sub: &str) -> sqlx::Result<u64> {
     let result = sqlx::query(
-        "UPDATE log_entries SET owner_sub = ?,          author_sub = CASE WHEN author_sub = ? THEN ? ELSE author_sub END          WHERE owner_sub = ? AND club_id IS NULL",
+        "UPDATE log_entries SET owner_sub = $1,          author_sub = CASE WHEN author_sub = $2 THEN $3 ELSE author_sub END          WHERE owner_sub = $4 AND club_id IS NULL",
     )
     .bind(adopter_sub)
     .bind(LOCAL_SUB)
@@ -991,7 +991,7 @@ async fn adopt_pre_janus_entries(pool: &SqlitePool, adopter_sub: &str) -> sqlx::
 
 async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Response {
     if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
-        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(hash_token(&token))
             .execute(&state.pool)
             .await;
@@ -1128,11 +1128,7 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limiter_fixed_window() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::db::test_pool().await;
         let state = AuthState::new(
             pool,
             AuthConfig {
@@ -1172,17 +1168,12 @@ mod tests {
         assert!(!csrf_exempt("/api/v1/logbook", None));
     }
 
-    async fn memory_pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    async fn memory_pool() -> Pool {
+        let pool = crate::db::test_pool().await;
         pool
     }
 
-    fn test_state(pool: SqlitePool, internal_url: &str) -> AuthState {
+    fn test_state(pool: Pool, internal_url: &str) -> AuthState {
         AuthState::new(
             pool,
             AuthConfig {
@@ -1218,7 +1209,7 @@ mod tests {
         ] {
             sqlx::query(
                 "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub, \
-                 author_sub, club_id) VALUES ('2026-12-19T00:00:00Z', 7074000, ?, ?, ?, ?)",
+                 author_sub, club_id) VALUES ('2026-12-19T00:00:00Z', 7074000, $1, $2, $3, $4)",
             )
             .bind(station)
             .bind(owner)

@@ -252,7 +252,7 @@ async fn own_entries(state: &AuthState, sub: &str, ascending: bool) -> ApiResult
     let order = if ascending { "ASC" } else { "DESC" };
     Ok(sqlx::query_as::<_, LogEntry>(&format!(
         "SELECT {LOG_COLUMNS} FROM log_entries \
-         WHERE owner_sub = ? AND club_id IS NULL ORDER BY heard_at {order}, id {order}"
+         WHERE owner_sub = $1 AND club_id IS NULL ORDER BY heard_at {order}, id {order}"
     ))
     .bind(sub)
     .fetch_all(&state.pool)
@@ -346,7 +346,7 @@ async fn get_entry(
     // Another user's (or a club) entry is 404: no existence leak.
     let row = sqlx::query_as::<_, LogEntry>(&format!(
         "SELECT {LOG_COLUMNS} FROM log_entries \
-         WHERE id = ? AND owner_sub = ? AND club_id IS NULL"
+         WHERE id = $1 AND owner_sub = $2 AND club_id IS NULL"
     ))
     .bind(id)
     .bind(&caller.user.sub)
@@ -358,10 +358,10 @@ async fn get_entry(
 
 async fn insert_entry(state: &AuthState, sub: &str, input: &LogInput) -> ApiResult<i64> {
     validate_log_input(input)?;
-    Ok(sqlx::query(
+    Ok(sqlx::query_scalar(
         "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, \
          notes, latitude, longitude, owner_sub, author_sub) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -375,15 +375,14 @@ async fn insert_entry(state: &AuthState, sub: &str, input: &LogInput) -> ApiResu
     .bind(input.longitude)
     .bind(sub)
     .bind(sub)
-    .execute(&state.pool)
-    .await?
-    .last_insert_rowid())
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 async fn fetch_own(state: &AuthState, sub: &str, id: i64) -> ApiResult<LogEntry> {
     sqlx::query_as::<_, LogEntry>(&format!(
         "SELECT {LOG_COLUMNS} FROM log_entries \
-         WHERE id = ? AND owner_sub = ? AND club_id IS NULL"
+         WHERE id = $1 AND owner_sub = $2 AND club_id IS NULL"
     ))
     .bind(id)
     .bind(sub)
@@ -438,9 +437,9 @@ async fn update_entry(
     };
     validate_log_input(&input)?;
     let result = sqlx::query(
-        "UPDATE log_entries SET heard_at = ?, freq_hz = ?, mode = ?, station = ?, rst = ?, \
-         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? \
-         WHERE id = ? AND owner_sub = ? AND club_id IS NULL",
+        "UPDATE log_entries SET heard_at = $1, freq_hz = $2, mode = $3, station = $4, rst = $5, \
+         receiver = $6, antenna = $7, notes = $8, latitude = $9, longitude = $10 \
+         WHERE id = $11 AND owner_sub = $12 AND club_id IS NULL",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -482,7 +481,7 @@ async fn delete_entry(
         Err(resp) => return Ok(resp),
     };
     let result = sqlx::query(
-        "DELETE FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL",
+        "DELETE FROM log_entries WHERE id = $1 AND owner_sub = $2 AND club_id IS NULL",
     )
     .bind(id)
     .bind(&caller.user.sub)
@@ -983,11 +982,7 @@ mod tests {
             // legitimately reset then); collected, not asserted,
             // until a single-window attempt completes.
             for _attempt in 0..3 {
-                let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                    .max_connections(1)
-                    .connect("sqlite::memory:")
-                    .await
-                    .unwrap();
+                let pool = crate::db::test_pool().await;
                 let state = AuthState::new(
                     pool,
                     crate::auth::AuthConfig {
@@ -1092,7 +1087,7 @@ mod tests {
         ] {
             sqlx::query("INSERT INTO log_entries (heard_at, freq_hz, mode, station, \
                          owner_sub, author_sub, club_id) \
-                         VALUES ('2026-12-18T01:30:00Z', 7074000, 'FT8', ?, ?, ?, ?)")
+                         VALUES ('2026-12-18T01:30:00Z', 7074000, 'FT8', $1, $2, $3, $4)")
                 .bind(station).bind(owner).bind(owner).bind(club)
                 .execute(&pool).await.unwrap();
         }

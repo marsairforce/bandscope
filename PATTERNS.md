@@ -468,3 +468,51 @@ cross-app inbox in Janus — each app notifies about its own events,
 and Janus stays identity-only. If a second app grows a bell, this
 table/API/component shape is the copy source; a fleet-wide inbox
 would be a Janus design conversation, not an accident.
+
+## 2026-12-19 — Change-backend wizard, second copy (Bandscope)
+
+**Pattern.** Janus Phase 1.5's backend migration (test, migrate,
+tell) copied to Bandscope with the divergences its data forces:
+column kinds are Int/Text/**Real** (freq_hz, lat/lon — PG side
+DOUBLE PRECISION, since REAL is float4 and would lose Hz
+precision and break f64 decode through the Any driver);
+migrations split into `migrations/sqlite/` (original files moved,
+checksums unchanged) + `migrations/postgres/` (identity PKs,
+BIGINT) at identical versions; all queries converted to the
+portable subset (`?` → `$n`, `last_insert_rowid()` → `RETURNING
+id`, `COLLATE NOCASE` → `lower()`); env is `DATABASE_URL` +
+`BANDSCOPE_DB_SCHEMA` (named after `JANUS_DB_SCHEMA`); compose
+passes both through and still has **no** Postgres service.
+Exclusions: `sessions` + `auth_flows` (ephemeral); everything
+durable copies as-is, overlay files untouched, Reload keeps
+working after the switch. CLI twin `test-db` / `migrate-db`
+shares `src/backend.rs` with the wizard, as in Janus.
+
+**Where used.** Bandscope `feat/clubs-logbook-api`
+(`src/db.rs`, `src/backend.rs`, Settings "Database backend"
+panel). Gating is Travis's call (2026-12-19): wizard on the
+Settings page; standalone's implicit local user can run it,
+Janus mode requires the app admin role — which falls out of the
+existing `/api/settings/` → Admin middleware classification, no
+new auth code. No password re-entry (Bandscope has no local
+password; identity is Janus's): admin role + CSRF + attempt rate
+limiting (10/15 min per admin+IP) is the control. Maintenance
+mode blocks writes + `/auth/` (503) during the copy but lets
+reads and the status poll through — Janus blocks everything;
+Bandscope's public-read half has no reason to go dark, and the
+source is unchanged until restart.
+
+**Divergence / lessons carried over.** Existence-first schema
+probe (`pg_namespace`, `::text`/`::int` casts for the Any
+driver), schema-scoped non-empty check and wipe, single-connection
+probe before pool (real error vs pool timeout), categorized
+errors with scrubbed detail, typed WIPE, sequence reset via
+`setval(pg_get_serial_sequence(...))::bigint`, app never writes
+`.env`. New here: `:memory:` SQLite migrates on the real pool
+(the throwaway migration pool would migrate a vanishing
+database); test pools are unique temp files for the same reason.
+SQLite→SQLite copy is integration-tested (all durable tables,
+exclusions, WIPE guard, gating matrix, maintenance); the real
+Postgres run is the operator's, as with Janus. Adding a table or
+column means extending the `TABLES` spec in `src/backend.rs` in
+the same commit — a spec test pins the exclusion list.

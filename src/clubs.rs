@@ -42,7 +42,8 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::Deserialize;
-use sqlx::{FromRow, SqlitePool};
+use crate::db::Pool;
+use sqlx::FromRow;
 
 #[derive(Debug, Clone, FromRow)]
 struct ClubRow {
@@ -151,10 +152,10 @@ fn validate_club_fields(name: &str, website_url: &str) -> ApiResult<()> {
     Ok(())
 }
 
-async fn club_by_slug(pool: &SqlitePool, slug: &str) -> ApiResult<ClubRow> {
+async fn club_by_slug(pool: &Pool, slug: &str) -> ApiResult<ClubRow> {
     sqlx::query_as::<_, ClubRow>(
         "SELECT id, slug, name, about, website_url, created_by_sub, created_at \
-         FROM clubs WHERE slug = ?",
+         FROM clubs WHERE slug = $1",
     )
     .bind(slug)
     .fetch_optional(pool)
@@ -162,11 +163,11 @@ async fn club_by_slug(pool: &SqlitePool, slug: &str) -> ApiResult<ClubRow> {
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "club not found"))
 }
 
-async fn membership(pool: &SqlitePool, club_id: i64, sub: &str) -> ApiResult<Option<MemberRow>> {
+async fn membership(pool: &Pool, club_id: i64, sub: &str) -> ApiResult<Option<MemberRow>> {
     Ok(sqlx::query_as::<_, MemberRow>(&format!(
         "SELECT {MEMBER_COLUMNS} FROM club_members m \
          LEFT JOIN app_users u ON u.sub = m.user_sub \
-         WHERE m.club_id = ? AND m.user_sub = ?"
+         WHERE m.club_id = $1 AND m.user_sub = $2"
     ))
     .bind(club_id)
     .bind(sub)
@@ -174,11 +175,11 @@ async fn membership(pool: &SqlitePool, club_id: i64, sub: &str) -> ApiResult<Opt
     .await?)
 }
 
-async fn members_of(pool: &SqlitePool, club_id: i64) -> ApiResult<Vec<MemberRow>> {
+async fn members_of(pool: &Pool, club_id: i64) -> ApiResult<Vec<MemberRow>> {
     Ok(sqlx::query_as::<_, MemberRow>(&format!(
         "SELECT {MEMBER_COLUMNS} FROM club_members m \
          LEFT JOIN app_users u ON u.sub = m.user_sub \
-         WHERE m.club_id = ? \
+         WHERE m.club_id = $1 \
          ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END, m.member_since, m.user_sub"
     ))
     .bind(club_id)
@@ -203,9 +204,9 @@ fn require_active_member(member: &Option<MemberRow>) -> ApiResult<&MemberRow> {
 
 /// The club owner's sub (for notifications). Falls back to the
 /// creator if the owner row is somehow missing.
-async fn owner_sub(pool: &SqlitePool, club: &ClubRow) -> ApiResult<String> {
+async fn owner_sub(pool: &Pool, club: &ClubRow) -> ApiResult<String> {
     let owner: Option<String> = sqlx::query_scalar(
-        "SELECT user_sub FROM club_members WHERE club_id = ? AND role = 'owner'",
+        "SELECT user_sub FROM club_members WHERE club_id = $1 AND role = 'owner'",
     )
     .bind(club.id)
     .fetch_optional(pool)
@@ -248,7 +249,7 @@ fn club_json(club: &ClubRow) -> serde_json::Value {
 }
 
 async fn club_detail(
-    pool: &SqlitePool,
+    pool: &Pool,
     club: &ClubRow,
     viewer: &CurrentUser,
 ) -> ApiResult<serde_json::Value> {
@@ -258,7 +259,7 @@ async fn club_detail(
     let is_owner = mine.is_some_and(|m| m.role == "owner");
     let pending_mine: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM club_join_requests \
-         WHERE club_id = ? AND user_sub = ? AND status = 'pending'",
+         WHERE club_id = $1 AND user_sub = $2 AND status = 'pending'",
     )
     .bind(club.id)
     .bind(&viewer.sub)
@@ -297,7 +298,7 @@ async fn club_detail(
             sqlx::query_as(
                 "SELECT r.id, r.user_sub, r.message, r.created_at, u.username, u.display_name \
                  FROM club_join_requests r LEFT JOIN app_users u ON u.sub = r.user_sub \
-                 WHERE r.club_id = ? AND r.status = 'pending' ORDER BY r.created_at, r.id",
+                 WHERE r.club_id = $1 AND r.status = 'pending' ORDER BY r.created_at, r.id",
             )
             .bind(club.id)
             .fetch_all(pool)
@@ -340,7 +341,7 @@ async fn list_clubs(
         let mine = members.iter().find(|m| m.user_sub == user.sub);
         let pending_mine: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM club_join_requests \
-             WHERE club_id = ? AND user_sub = ? AND status = 'pending'",
+             WHERE club_id = $1 AND user_sub = $2 AND status = 'pending'",
         )
         .bind(club.id)
         .bind(&user.sub)
@@ -399,7 +400,7 @@ async fn create_club(
     };
     let mut slug = base.clone();
     for n in 2.. {
-        let taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clubs WHERE slug = ?")
+        let taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clubs WHERE slug = $1")
             .bind(&slug)
             .fetch_one(&state.pool)
             .await?;
@@ -412,9 +413,9 @@ async fn create_club(
         slug = format!("{base}-{n}");
     }
     let t = crate::auth::now();
-    let club_id = sqlx::query(
+    let club_id: i64 = sqlx::query_scalar(
         "INSERT INTO clubs (slug, name, about, website_url, created_by_sub, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(&slug)
     .bind(input.name.trim())
@@ -422,12 +423,11 @@ async fn create_club(
     .bind(input.website_url.trim())
     .bind(&user.sub)
     .bind(t)
-    .execute(&state.pool)
-    .await?
-    .last_insert_rowid();
+    .fetch_one(&state.pool)
+    .await?;
     sqlx::query(
         "INSERT INTO club_members (club_id, user_sub, role, status, member_since, \
-         share_logbook, joined_at) VALUES (?, ?, 'owner', 'active', ?, 0, ?)",
+         share_logbook, joined_at) VALUES ($1, $2, 'owner', 'active', $3, 0, $4)",
     )
     .bind(club_id)
     .bind(&user.sub)
@@ -472,7 +472,7 @@ async fn update_club(
     require_owner(&membership(&state.pool, club.id, &user.sub).await?)?;
     validate_club_fields(&input.name, &input.website_url)?;
     // Slug is immutable: it is in URLs people bookmark.
-    sqlx::query("UPDATE clubs SET name = ?, about = ?, website_url = ? WHERE id = ?")
+    sqlx::query("UPDATE clubs SET name = $1, about = $2, website_url = $3 WHERE id = $4")
         .bind(input.name.trim())
         .bind(input.about.trim())
         .bind(input.website_url.trim())
@@ -515,10 +515,10 @@ async fn delete_club(
     // fall back into authors' personal logs). Personal logs and
     // share flags on other clubs are untouched.
     for sql in [
-        "DELETE FROM log_entries WHERE club_id = ?",
-        "DELETE FROM club_join_requests WHERE club_id = ?",
-        "DELETE FROM club_members WHERE club_id = ?",
-        "DELETE FROM clubs WHERE id = ?",
+        "DELETE FROM log_entries WHERE club_id = $1",
+        "DELETE FROM club_join_requests WHERE club_id = $1",
+        "DELETE FROM club_members WHERE club_id = $1",
+        "DELETE FROM clubs WHERE id = $1",
     ] {
         sqlx::query(sql).bind(club.id).execute(&state.pool).await?;
     }
@@ -547,7 +547,7 @@ async fn create_join_request(
     }
     let pending: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM club_join_requests \
-         WHERE club_id = ? AND user_sub = ? AND status = 'pending'",
+         WHERE club_id = $1 AND user_sub = $2 AND status = 'pending'",
     )
     .bind(club.id)
     .bind(&user.sub)
@@ -559,17 +559,16 @@ async fn create_join_request(
             "you already have a pending request for this club",
         ));
     }
-    let id = sqlx::query(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO club_join_requests (club_id, user_sub, message, status, created_at) \
-         VALUES (?, ?, ?, 'pending', ?)",
+         VALUES ($1, $2, $3, 'pending', $4) RETURNING id",
     )
     .bind(club.id)
     .bind(&user.sub)
     .bind(input.message.trim())
     .bind(crate::auth::now())
-    .execute(&state.pool)
-    .await?
-    .last_insert_rowid();
+    .fetch_one(&state.pool)
+    .await?;
     let message = input.message.trim();
     let body = if message.is_empty() {
         format!("{} asked to join {}.", actor_name(&user), club.name)
@@ -609,7 +608,7 @@ async fn decide_join_request(
     let club = club_by_slug(&state.pool, slug).await?;
     require_owner(&membership(&state.pool, club.id, &user.sub).await?)?;
     let request: Option<(String, String)> = sqlx::query_as(
-        "SELECT user_sub, status FROM club_join_requests WHERE id = ? AND club_id = ?",
+        "SELECT user_sub, status FROM club_join_requests WHERE id = $1 AND club_id = $2",
     )
     .bind(request_id)
     .bind(club.id)
@@ -623,7 +622,7 @@ async fn decide_join_request(
     }
     let t = crate::auth::now();
     sqlx::query(
-        "UPDATE club_join_requests SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?",
+        "UPDATE club_join_requests SET status = $1, decided_at = $2, decided_by = $3 WHERE id = $4",
     )
     .bind(if approve { "approved" } else { "declined" })
     .bind(t)
@@ -634,7 +633,7 @@ async fn decide_join_request(
     if approve && membership(&state.pool, club.id, &requester_sub).await?.is_none() {
         sqlx::query(
             "INSERT INTO club_members (club_id, user_sub, role, status, member_since, \
-             share_logbook, joined_at) VALUES (?, ?, 'member', 'active', ?, 0, ?)",
+             share_logbook, joined_at) VALUES ($1, $2, 'member', 'active', $3, 0, $4)",
         )
         .bind(club.id)
         .bind(&requester_sub)
@@ -737,13 +736,13 @@ async fn add_member(
     require_owner(&membership(&state.pool, club.id, &user.sub).await?)?;
     let target_sub: Option<String> = match (&input.user_sub, &input.username) {
         (Some(sub), _) if !sub.trim().is_empty() => {
-            sqlx::query_scalar("SELECT sub FROM app_users WHERE sub = ?")
+            sqlx::query_scalar("SELECT sub FROM app_users WHERE sub = $1")
                 .bind(sub.trim())
                 .fetch_optional(&state.pool)
                 .await?
         }
         (_, Some(username)) if !username.trim().is_empty() => {
-            sqlx::query_scalar("SELECT sub FROM app_users WHERE lower(username) = lower(?)")
+            sqlx::query_scalar("SELECT sub FROM app_users WHERE lower(username) = lower($1)")
                 .bind(username.trim())
                 .fetch_optional(&state.pool)
                 .await?
@@ -779,7 +778,7 @@ async fn add_member(
     let t = crate::auth::now();
     sqlx::query(
         "INSERT INTO club_members (club_id, user_sub, role, status, member_since, \
-         share_logbook, joined_at) VALUES (?, ?, 'member', 'active', ?, 0, ?)",
+         share_logbook, joined_at) VALUES ($1, $2, 'member', 'active', $3, 0, $4)",
     )
     .bind(club.id)
     .bind(&target_sub)
@@ -793,7 +792,7 @@ async fn add_member(
     // in the owner's list that would also block them asking again
     // if they are later removed.
     sqlx::query(
-        "UPDATE club_join_requests SET status = 'approved', decided_at = ?,          decided_by = ? WHERE club_id = ? AND user_sub = ? AND status = 'pending'",
+        "UPDATE club_join_requests SET status = 'approved', decided_at = $1,          decided_by = $2 WHERE club_id = $3 AND user_sub = $4 AND status = 'pending'",
     )
     .bind(t)
     .bind(&user.sub)
@@ -837,7 +836,7 @@ async fn remove_member(
     }
     // Their club log entries stay (author_sub records who logged
     // them); their personal log is untouched.
-    sqlx::query("DELETE FROM club_members WHERE club_id = ? AND user_sub = ?")
+    sqlx::query("DELETE FROM club_members WHERE club_id = $1 AND user_sub = $2")
         .bind(club.id)
         .bind(&target_sub)
         .execute(&state.pool)
@@ -883,7 +882,7 @@ async fn set_member_status(
     if target.role == "owner" {
         return Err(err(StatusCode::BAD_REQUEST, "the owner stays active"));
     }
-    sqlx::query("UPDATE club_members SET status = ? WHERE club_id = ? AND user_sub = ?")
+    sqlx::query("UPDATE club_members SET status = $1 WHERE club_id = $2 AND user_sub = $3")
         .bind(&input.status)
         .bind(club.id)
         .bind(&target_sub)
@@ -942,7 +941,7 @@ async fn leave_club(
             "the owner cannot leave; delete the club instead",
         ));
     }
-    sqlx::query("DELETE FROM club_members WHERE club_id = ? AND user_sub = ?")
+    sqlx::query("DELETE FROM club_members WHERE club_id = $1 AND user_sub = $2")
         .bind(club.id)
         .bind(&user.sub)
         .execute(&state.pool)
@@ -978,7 +977,7 @@ async fn set_share(
         return Err(err(StatusCode::NOT_FOUND, "you are not a member of this club"));
     }
     sqlx::query(
-        "UPDATE club_members SET share_logbook = ? WHERE club_id = ? AND user_sub = ?",
+        "UPDATE club_members SET share_logbook = $1 WHERE club_id = $2 AND user_sub = $3",
     )
     .bind(input.share_logbook as i64)
     .bind(club.id)
@@ -992,7 +991,7 @@ async fn set_share(
 
 /// Log entries with author identity attached for display.
 async fn enrich_authors(
-    pool: &SqlitePool,
+    pool: &Pool,
     entries: Vec<LogEntry>,
 ) -> ApiResult<Vec<serde_json::Value>> {
     let mut out = Vec::with_capacity(entries.len());
@@ -1000,7 +999,7 @@ async fn enrich_authors(
         let (username, display_name) = match &e.author_sub {
             Some(sub) => {
                 let row: Option<(String, String)> = sqlx::query_as(
-                    "SELECT username, display_name FROM app_users WHERE sub = ?",
+                    "SELECT username, display_name FROM app_users WHERE sub = $1",
                 )
                 .bind(sub)
                 .fetch_optional(pool)
@@ -1036,7 +1035,7 @@ async fn list_club_log(
 ) -> ApiResult<Json<serde_json::Value>> {
     let (club, _) = active_club(&state, &user, &slug).await?;
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE club_id = ? \
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE club_id = $1 \
          ORDER BY heard_at DESC, id DESC"
     ))
     .bind(club.id)
@@ -1053,10 +1052,10 @@ async fn create_club_log(
 ) -> ApiResult<Response> {
     let (club, _) = active_club(&state, &user, &slug).await?;
     validate_log_input(&input)?;
-    let id = sqlx::query(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, \
          notes, latitude, longitude, owner_sub, author_sub, club_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -1071,11 +1070,10 @@ async fn create_club_log(
     .bind(&user.sub) // owner_sub = author (see migration 014 note)
     .bind(&user.sub)
     .bind(club.id)
-    .execute(&state.pool)
-    .await?
-    .last_insert_rowid();
+    .fetch_one(&state.pool)
+    .await?;
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND club_id = ?"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = $1 AND club_id = $2"
     ))
     .bind(id)
     .bind(club.id)
@@ -1091,7 +1089,7 @@ async fn club_log_entry(
     id: i64,
 ) -> ApiResult<LogEntry> {
     sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND club_id = ?"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = $1 AND club_id = $2"
     ))
     .bind(id)
     .bind(club.id)
@@ -1134,9 +1132,9 @@ async fn update_club_log(
     require_can_modify(&entry, &user, &mine)?;
     validate_log_input(&input)?;
     sqlx::query(
-        "UPDATE log_entries SET heard_at = ?, freq_hz = ?, mode = ?, station = ?, rst = ?, \
-         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? \
-         WHERE id = ? AND club_id = ?",
+        "UPDATE log_entries SET heard_at = $1, freq_hz = $2, mode = $3, station = $4, rst = $5, \
+         receiver = $6, antenna = $7, notes = $8, latitude = $9, longitude = $10 \
+         WHERE id = $11 AND club_id = $12",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -1165,7 +1163,7 @@ async fn delete_club_log(
     let (club, mine) = active_club(&state, &user, &slug).await?;
     let entry = club_log_entry(&state, &club, id).await?;
     require_can_modify(&entry, &user, &mine)?;
-    sqlx::query("DELETE FROM log_entries WHERE id = ? AND club_id = ?")
+    sqlx::query("DELETE FROM log_entries WHERE id = $1 AND club_id = $2")
         .bind(id)
         .bind(club.id)
         .execute(&state.pool)
@@ -1204,7 +1202,7 @@ async fn shared_log(
     }
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
         "SELECT {LOG_COLUMNS} FROM log_entries \
-         WHERE owner_sub = ? AND club_id IS NULL ORDER BY heard_at DESC, id DESC"
+         WHERE owner_sub = $1 AND club_id IS NULL ORDER BY heard_at DESC, id DESC"
     ))
     .bind(&target_sub)
     .fetch_all(&state.pool)
@@ -1283,7 +1281,7 @@ mod tests {
         for (sub, station) in [("owner-sub", "VE3OWN"), ("member-sub", "VE3MEM")] {
             sqlx::query(
                 "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub, author_sub) \
-                 VALUES ('2026-12-19T00:00:00Z', 7074000, ?, ?, ?)",
+                 VALUES ('2026-12-19T00:00:00Z', 7074000, $1, $2, $3)",
             )
             .bind(station).bind(sub).bind(sub)
             .execute(&pool).await.unwrap();

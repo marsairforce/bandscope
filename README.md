@@ -31,7 +31,8 @@ Recurring design patterns across this and sibling apps are recorded in
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | `sqlite://bandscope.db?mode=rwc` (default if unset) |
+| `DATABASE_URL` | SQLite by default; `postgres://…` for your own PostgreSQL — see [Database backend](#database-backend-sqlite--postgresql) |
+| `BANDSCOPE_DB_SCHEMA` | Postgres schema inside a shared database (e.g. `bandscope` in `app_dev`); empty = public |
 | `BIND_ADDR` | API address, default `127.0.0.1:3000` |
 | `DATA_DIR` | Seed/overlay CSV directory, default `data` |
 | `AUTH_MODE` | `standalone` (default) or `janus` — see [Authentication](#authentication) |
@@ -297,6 +298,9 @@ standalone — fine on a LAN, do not expose it to the internet.
 | `POST /api/settings/reload` | `{collection?, preview}` — diff preview or apply seed+overlay merge |
 | `POST /api/settings/reset` | `{collection?}` — destructive: seed file only, overlay ignored |
 | `POST /api/settings/export` | `{collection?, mode: overlay\|seed}` — write CSV file(s) server-side under `DATA_DIR` |
+| `GET /api/settings/backend` | current database backend + maintenance flag (admin) |
+| `POST /api/settings/backend/test` | test-connect a migration target (admin) |
+| `POST /api/settings/backend/migrate` | copy all data to the target backend (admin; typed `WIPE` to destroy a non-empty target) |
 | `GET /api/log[?q=&mode=&freq_min=&freq_max=]` | logbook entries, newest first |
 | `POST /api/log` | create an entry (`heard_at` RFC 3339, `freq_hz`, `mode`, `station`, `rst`, `receiver`, `antenna`, `notes`, optional `latitude`/`longitude`) |
 | `GET /api/log/{id}` | one entry |
@@ -471,15 +475,45 @@ Repeaters with coordinates get haversine distance and initial bearing
 from home, sort nearest-first, and can be radius-filtered; the filtered
 list exports as a CHIRP codeplug CSV for the handheld.
 
-## PostgreSQL later
+## Database backend (SQLite / PostgreSQL)
 
-The schema and queries are kept portable (plain types, no SQLite-only
-functions; logbook filtering is done in Rust at personal-logbook scale).
-Moving to PostgreSQL means: enable sqlx's `postgres` feature, swap
-`SqlitePool` for `PgPool`, give `id` columns an identity type in a new
-migration set, and point `DATABASE_URL` at
-`postgres://bandscope:…@localhost/bandscope`. The `ON CONFLICT … DO UPDATE`
-upserts and `?`→`$n` placeholder change are the only query edits.
+SQLite is the default and the starting point. `DATABASE_URL` selects
+the backend (`sqlite://…` or `postgres://…`); for a dedicated schema
+inside a shared Postgres database (e.g. `app_dev`), also set
+`BANDSCOPE_DB_SCHEMA=bandscope`. Compose deliberately has **no**
+Postgres service — you point Bandscope at your own server (from
+inside the container, a Postgres on the host is
+`host.docker.internal`). Least privilege is enough: the app user
+needs CONNECT on the database and ownership of its schema; the
+schema is created if missing, and Bandscope only ever touches
+tables inside it.
+
+**Moving backends** is the Settings **Database backend** wizard
+(admin-only in Janus mode; the standalone local user can run it):
+enter the target, **Test connect**, then **Migrate**. Writes pause
+(maintenance 503) during the copy, row counts are verified per
+table, and a non-empty target is refused unless you tick wipe and
+type `WIPE`. Everything durable migrates with ids preserved —
+reference collections (source/locked/tombstone flags included),
+home location, collection state, app users, clubs, memberships,
+join requests, notifications and the logbook. Sessions and auth
+flows do not migrate: everyone logs in again. Seed and
+`*-user.csv` overlay files are untouched, and Reload seed data
+keeps working after the switch. Bandscope **never writes `.env`**
+(it may be a Helm secret): the wizard shows the `DATABASE_URL`
+(and `BANDSCOPE_DB_SCHEMA` if used) to put in your environment —
+password masked until revealed — then you restart. The old
+database is untouched and remains the fallback. Headless twin,
+same code: `bandscope test-db --to <url> [--schema <name>]` and
+`bandscope migrate-db --to <url> [--schema <name>] [--wipe]`
+(stop the server first; the CLI cannot pause a running one).
+
+Under the hood: one sqlx `Any` pool for both dialects, queries in
+the portable subset (`$n` placeholders, `RETURNING id`,
+`ON CONFLICT`), and two migration sets with identical versions
+(`migrations/sqlite/`, `migrations/postgres/` — identity PKs,
+BIGINT, DOUBLE PRECISION; keep them in lockstep). Mirrors Janus
+Phase 1.5; see PATTERNS.md.
 
 ## Tests
 
@@ -513,7 +547,7 @@ docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to 
 - Logbook statistics: bands/modes heard, first-heard dates, map of grids.
 - Receiver control integration (rigctld / SDR software links) so clicking
   the spectrum tunes real hardware.
-- PostgreSQL support when the logbook outgrows SQLite (it won't soon).
+- ~~PostgreSQL support~~ shipped: Settings backend wizard + `migrate-db` CLI (see Database backend).
 
 ## Modes, regions, and references data
 

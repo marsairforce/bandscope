@@ -15,11 +15,14 @@ use axum::{
     routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool, sqlite::SqlitePoolOptions};
+use db::Pool;
+use sqlx::FromRow;
 use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 
 mod auth;
+mod backend;
+mod db;
 mod clubs;
 mod logbook_api;
 mod notifications;
@@ -352,7 +355,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok", "service": "bandscope" }))
 }
 
-async fn list_allocations(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Allocation>>> {
+async fn list_allocations(State(pool): State<Pool>) -> ApiResult<Json<Vec<Allocation>>> {
     let rows = sqlx::query_as::<_, Allocation>(
         "SELECT id, name, lane, freq_low_hz, freq_high_hz, modes, description, region, source, deleted \
          FROM allocations WHERE deleted = 0 ORDER BY freq_low_hz",
@@ -362,7 +365,7 @@ async fn list_allocations(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<
     Ok(Json(rows))
 }
 
-async fn list_receivers(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Receiver>>> {
+async fn list_receivers(State(pool): State<Pool>) -> ApiResult<Json<Vec<Receiver>>> {
     let rows = sqlx::query_as::<_, (i64, String, String, String, String, i64)>(
         "SELECT id, name, notes, ranges_json, source, deleted FROM receivers WHERE deleted = 0 ORDER BY name",
     )
@@ -383,7 +386,7 @@ async fn list_receivers(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Re
 }
 
 async fn list_shortwave_bands(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
 ) -> ApiResult<Json<Vec<ShortwaveBand>>> {
     let rows = sqlx::query_as::<_, ShortwaveBand>(
         "SELECT id, name, freq_low_hz, freq_high_hz, mode, note, day_rating, night_rating, \
@@ -417,7 +420,7 @@ async fn propagation_solar(
     )))
 }
 
-async fn list_modes(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Mode>>> {
+async fn list_modes(State(pool): State<Pool>) -> ApiResult<Json<Vec<Mode>>> {
     let rows = sqlx::query_as::<_, Mode>(
         "SELECT id, slug, name, abbreviation, category, bandwidth, where_used, description, \
          demodulator, notes, source, locked, deleted FROM modes WHERE deleted = 0 \
@@ -432,13 +435,13 @@ const REFERENCE_COLUMNS: &str = "id, slug, title, publisher, url, authority, las
     category, source, locked, deleted";
 
 async fn list_references(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<ExternalReference>>> {
     let include_deleted = query.include_deleted.unwrap_or(0) != 0;
     let rows = sqlx::query_as::<_, ExternalReference>(&format!(
         "SELECT {REFERENCE_COLUMNS} FROM external_references \
-         WHERE (? = 1 OR deleted = 0) ORDER BY category, title"
+         WHERE ($1 = 1 OR deleted = 0) ORDER BY category, title"
     ))
     .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
@@ -468,9 +471,9 @@ fn validate_reference(input: &ReferenceInput) -> ApiResult<()> {
     Ok(())
 }
 
-async fn get_reference(pool: &SqlitePool, slug: &str) -> ApiResult<ExternalReference> {
+async fn get_reference(pool: &Pool, slug: &str) -> ApiResult<ExternalReference> {
     Ok(sqlx::query_as::<_, ExternalReference>(&format!(
-        "SELECT {REFERENCE_COLUMNS} FROM external_references WHERE slug = ?"
+        "SELECT {REFERENCE_COLUMNS} FROM external_references WHERE slug = $1"
     ))
     .bind(slug)
     .fetch_one(pool)
@@ -478,7 +481,7 @@ async fn get_reference(pool: &SqlitePool, slug: &str) -> ApiResult<ExternalRefer
 }
 
 async fn create_reference(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<ReferenceInput>,
 ) -> ApiResult<(StatusCode, Json<ExternalReference>)> {
     validate_reference(&input)?;
@@ -488,7 +491,7 @@ async fn create_reference(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| glossary_slug(&input.title));
     let existing: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM external_references WHERE slug = ?")
+        sqlx::query_scalar("SELECT id FROM external_references WHERE slug = $1")
             .bind(&slug)
             .fetch_optional(&pool)
             .await?;
@@ -501,7 +504,7 @@ async fn create_reference(
     sqlx::query(
         "INSERT INTO external_references \
          (slug, title, publisher, url, authority, last_checked, category, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 0)",
     )
     .bind(&slug)
     .bind(&input.title)
@@ -516,14 +519,14 @@ async fn create_reference(
 }
 
 async fn update_reference(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
     Json(input): Json<ReferenceInput>,
 ) -> ApiResult<Json<ExternalReference>> {
     validate_reference(&input)?;
     let result = sqlx::query(
-        "UPDATE external_references SET title = ?, publisher = ?, url = ?, authority = ?, \
-           last_checked = ?, category = ?, source = 'user', deleted = 0 WHERE slug = ?",
+        "UPDATE external_references SET title = $1, publisher = $2, url = $3, authority = $4, \
+           last_checked = $5, category = $6, source = 'user', deleted = 0 WHERE slug = $7",
     )
     .bind(&input.title)
     .bind(&input.publisher)
@@ -541,7 +544,7 @@ async fn update_reference(
 }
 
 async fn delete_reference(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<StatusCode> {
     let row = get_reference(&pool, &slug).await?;
@@ -552,12 +555,12 @@ async fn delete_reference(
     let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
-        sqlx::query("UPDATE external_references SET deleted = 1, source = 'user' WHERE slug = ?")
+        sqlx::query("UPDATE external_references SET deleted = 1, source = 'user' WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
     } else {
-        sqlx::query("DELETE FROM external_references WHERE slug = ?")
+        sqlx::query("DELETE FROM external_references WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
@@ -566,11 +569,11 @@ async fn delete_reference(
 }
 
 async fn restore_reference(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<ExternalReference>> {
     let result =
-        sqlx::query("UPDATE external_references SET deleted = 0, source = 'user' WHERE slug = ?")
+        sqlx::query("UPDATE external_references SET deleted = 0, source = 'user' WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
@@ -580,7 +583,7 @@ async fn restore_reference(
     Ok(Json(get_reference(&pool, &slug).await?))
 }
 
-async fn list_countries(State(pool): State<SqlitePool>) -> ApiResult<Json<Vec<Country>>> {
+async fn list_countries(State(pool): State<Pool>) -> ApiResult<Json<Vec<Country>>> {
     let rows = sqlx::query_as::<_, Country>(
         "SELECT id, code, name, region, regulator, reference_url, notes, source, locked, deleted \
          FROM countries WHERE deleted = 0 ORDER BY name",
@@ -594,13 +597,13 @@ const GLOSSARY_COLUMNS: &str =
     "id, slug, term, category, definition, see_also, source, locked, deleted";
 
 async fn list_glossary(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<GlossaryTerm>>> {
     let include_deleted = query.include_deleted.unwrap_or(0) != 0;
     let rows = sqlx::query_as::<_, GlossaryTerm>(&format!(
         "SELECT {GLOSSARY_COLUMNS} FROM glossary \
-         WHERE (? = 1 OR deleted = 0) ORDER BY term COLLATE NOCASE"
+         WHERE ($1 = 1 OR deleted = 0) ORDER BY lower(term)"
     ))
     .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
@@ -643,9 +646,9 @@ fn validate_glossary(input: &GlossaryInput) -> ApiResult<()> {
     Ok(())
 }
 
-async fn get_glossary(pool: &SqlitePool, slug: &str) -> ApiResult<GlossaryTerm> {
+async fn get_glossary(pool: &Pool, slug: &str) -> ApiResult<GlossaryTerm> {
     Ok(sqlx::query_as::<_, GlossaryTerm>(&format!(
-        "SELECT {GLOSSARY_COLUMNS} FROM glossary WHERE slug = ?"
+        "SELECT {GLOSSARY_COLUMNS} FROM glossary WHERE slug = $1"
     ))
     .bind(slug)
     .fetch_one(pool)
@@ -653,7 +656,7 @@ async fn get_glossary(pool: &SqlitePool, slug: &str) -> ApiResult<GlossaryTerm> 
 }
 
 async fn create_glossary(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<GlossaryInput>,
 ) -> ApiResult<(StatusCode, Json<GlossaryTerm>)> {
     validate_glossary(&input)?;
@@ -662,7 +665,7 @@ async fn create_glossary(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| glossary_slug(&input.term));
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM glossary WHERE slug = ?")
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM glossary WHERE slug = $1")
         .bind(&slug)
         .fetch_optional(&pool)
         .await?;
@@ -674,7 +677,7 @@ async fn create_glossary(
     }
     sqlx::query(
         "INSERT INTO glossary (slug, term, category, definition, see_also, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, 'user', 0, 0)",
+         VALUES ($1, $2, $3, $4, $5, 'user', 0, 0)",
     )
     .bind(&slug)
     .bind(&input.term)
@@ -687,7 +690,7 @@ async fn create_glossary(
 }
 
 async fn update_glossary(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
     Json(input): Json<GlossaryInput>,
 ) -> ApiResult<Json<GlossaryTerm>> {
@@ -695,8 +698,8 @@ async fn update_glossary(
     // Slug is identity (deep links point at it): immutable. Editing a
     // seed term flips origin to the user layer, seed row untouched.
     let result = sqlx::query(
-        "UPDATE glossary SET term = ?, category = ?, definition = ?, see_also = ?, \
-           source = 'user', deleted = 0 WHERE slug = ?",
+        "UPDATE glossary SET term = $1, category = $2, definition = $3, see_also = $4, \
+           source = 'user', deleted = 0 WHERE slug = $5",
     )
     .bind(&input.term)
     .bind(&input.category)
@@ -712,7 +715,7 @@ async fn update_glossary(
 }
 
 async fn delete_glossary(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<StatusCode> {
     let row = get_glossary(&pool, &slug).await?;
@@ -723,12 +726,12 @@ async fn delete_glossary(
     let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
-        sqlx::query("UPDATE glossary SET deleted = 1, source = 'user' WHERE slug = ?")
+        sqlx::query("UPDATE glossary SET deleted = 1, source = 'user' WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
     } else {
-        sqlx::query("DELETE FROM glossary WHERE slug = ?")
+        sqlx::query("DELETE FROM glossary WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
@@ -737,10 +740,10 @@ async fn delete_glossary(
 }
 
 async fn restore_glossary(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<GlossaryTerm>> {
-    let result = sqlx::query("UPDATE glossary SET deleted = 0, source = 'user' WHERE slug = ?")
+    let result = sqlx::query("UPDATE glossary SET deleted = 0, source = 'user' WHERE slug = $1")
         .bind(&slug)
         .execute(&pool)
         .await?;
@@ -754,13 +757,13 @@ const CODE_COLUMNS: &str =
     "id, slug, kind, code, meaning, detail, sort_order, source, locked, deleted";
 
 async fn list_codes(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<CodeEntry>>> {
     let include_deleted = query.include_deleted.unwrap_or(0) != 0;
     let rows = sqlx::query_as::<_, CodeEntry>(&format!(
         "SELECT {CODE_COLUMNS} FROM codes \
-         WHERE (? = 1 OR deleted = 0) ORDER BY kind, sort_order, code"
+         WHERE ($1 = 1 OR deleted = 0) ORDER BY kind, sort_order, code"
     ))
     .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
@@ -784,9 +787,9 @@ fn validate_code(input: &CodeInput) -> ApiResult<()> {
     Ok(())
 }
 
-async fn get_code(pool: &SqlitePool, slug: &str) -> ApiResult<CodeEntry> {
+async fn get_code(pool: &Pool, slug: &str) -> ApiResult<CodeEntry> {
     Ok(sqlx::query_as::<_, CodeEntry>(&format!(
-        "SELECT {CODE_COLUMNS} FROM codes WHERE slug = ?"
+        "SELECT {CODE_COLUMNS} FROM codes WHERE slug = $1"
     ))
     .bind(slug)
     .fetch_one(pool)
@@ -794,7 +797,7 @@ async fn get_code(pool: &SqlitePool, slug: &str) -> ApiResult<CodeEntry> {
 }
 
 async fn create_code(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<CodeInput>,
 ) -> ApiResult<(StatusCode, Json<CodeEntry>)> {
     validate_code(&input)?;
@@ -803,7 +806,7 @@ async fn create_code(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| glossary_slug(&format!("{}-{}", input.kind, input.code)));
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM codes WHERE slug = ?")
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM codes WHERE slug = $1")
         .bind(&slug)
         .fetch_optional(&pool)
         .await?;
@@ -815,7 +818,7 @@ async fn create_code(
     }
     sqlx::query(
         "INSERT INTO codes (slug, kind, code, meaning, detail, sort_order, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+         VALUES ($1, $2, $3, $4, $5, $6, 'user', 0, 0)",
     )
     .bind(&slug)
     .bind(&input.kind)
@@ -829,14 +832,14 @@ async fn create_code(
 }
 
 async fn update_code(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
     Json(input): Json<CodeInput>,
 ) -> ApiResult<Json<CodeEntry>> {
     validate_code(&input)?;
     let result = sqlx::query(
-        "UPDATE codes SET kind = ?, code = ?, meaning = ?, detail = ?, sort_order = ?, \
-           source = 'user', deleted = 0 WHERE slug = ?",
+        "UPDATE codes SET kind = $1, code = $2, meaning = $3, detail = $4, sort_order = $5, \
+           source = 'user', deleted = 0 WHERE slug = $6",
     )
     .bind(&input.kind)
     .bind(&input.code)
@@ -853,7 +856,7 @@ async fn update_code(
 }
 
 async fn delete_code(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<StatusCode> {
     let row = get_code(&pool, &slug).await?;
@@ -864,12 +867,12 @@ async fn delete_code(
     let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
-        sqlx::query("UPDATE codes SET deleted = 1, source = 'user' WHERE slug = ?")
+        sqlx::query("UPDATE codes SET deleted = 1, source = 'user' WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
     } else {
-        sqlx::query("DELETE FROM codes WHERE slug = ?")
+        sqlx::query("DELETE FROM codes WHERE slug = $1")
             .bind(&slug)
             .execute(&pool)
             .await?;
@@ -878,10 +881,10 @@ async fn delete_code(
 }
 
 async fn restore_code(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<CodeEntry>> {
-    let result = sqlx::query("UPDATE codes SET deleted = 0, source = 'user' WHERE slug = ?")
+    let result = sqlx::query("UPDATE codes SET deleted = 0, source = 'user' WHERE slug = $1")
         .bind(&slug)
         .execute(&pool)
         .await?;
@@ -929,13 +932,13 @@ const NOTABLE_COLUMNS: &str = "id, slug, name, freq_hz, mode, category, location
     schedule, latitude, longitude, retired_as_of, source, locked, deleted";
 
 async fn list_notable(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<NotableFrequency>>> {
     let include_deleted = query.include_deleted.unwrap_or(0) != 0;
     let rows = sqlx::query_as::<_, NotableFrequency>(&format!(
         "SELECT {NOTABLE_COLUMNS} FROM notable_frequencies \
-         WHERE (? = 1 OR deleted = 0) ORDER BY freq_hz"
+         WHERE ($1 = 1 OR deleted = 0) ORDER BY freq_hz"
     ))
     .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
@@ -1019,9 +1022,9 @@ fn validate_notable(input: &NotableInput) -> ApiResult<()> {
     validate_coordinates(input.latitude, input.longitude)
 }
 
-async fn get_notable(pool: &SqlitePool, slug: &str) -> ApiResult<NotableFrequency> {
+async fn get_notable(pool: &Pool, slug: &str) -> ApiResult<NotableFrequency> {
     Ok(sqlx::query_as::<_, NotableFrequency>(&format!(
-        "SELECT {NOTABLE_COLUMNS} FROM notable_frequencies WHERE slug = ?"
+        "SELECT {NOTABLE_COLUMNS} FROM notable_frequencies WHERE slug = $1"
     ))
     .bind(slug)
     .fetch_one(pool)
@@ -1029,7 +1032,7 @@ async fn get_notable(pool: &SqlitePool, slug: &str) -> ApiResult<NotableFrequenc
 }
 
 async fn create_notable(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<NotableInput>,
 ) -> ApiResult<(StatusCode, Json<NotableFrequency>)> {
     validate_notable(&input)?;
@@ -1039,7 +1042,7 @@ async fn create_notable(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| slugify(&input.name, input.freq_hz));
     let existing: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM notable_frequencies WHERE slug = ?")
+        sqlx::query_scalar("SELECT id FROM notable_frequencies WHERE slug = $1")
             .bind(&slug)
             .fetch_optional(&pool)
             .await?;
@@ -1052,7 +1055,7 @@ async fn create_notable(
     sqlx::query(
         "INSERT INTO notable_frequencies \
            (slug, name, freq_hz, mode, category, location, description, schedule, latitude, longitude, retired_as_of, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'user', 0, 0)",
     )
     .bind(&slug).bind(&input.name).bind(input.freq_hz).bind(&input.mode)
     .bind(&input.category).bind(&input.location).bind(&input.description).bind(&input.schedule)
@@ -1062,7 +1065,7 @@ async fn create_notable(
 }
 
 async fn update_notable(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
     Json(input): Json<NotableInput>,
 ) -> ApiResult<Json<NotableFrequency>> {
@@ -1070,9 +1073,9 @@ async fn update_notable(
     // Slug is identity: immutable. Editing flips origin to the user
     // layer (copy-on-write) and un-tombstones.
     let result = sqlx::query(
-        "UPDATE notable_frequencies SET name = ?, freq_hz = ?, mode = ?, category = ?, \
-           location = ?, description = ?, schedule = ?, latitude = ?, longitude = ?, retired_as_of = ?, \
-           source = 'user', deleted = 0 WHERE slug = ?",
+        "UPDATE notable_frequencies SET name = $1, freq_hz = $2, mode = $3, category = $4, \
+           location = $5, description = $6, schedule = $7, latitude = $8, longitude = $9, retired_as_of = $10, \
+           source = 'user', deleted = 0 WHERE slug = $11",
     )
     .bind(&input.name).bind(input.freq_hz).bind(&input.mode).bind(&input.category)
     .bind(&input.location).bind(&input.description).bind(&input.schedule)
@@ -1085,7 +1088,7 @@ async fn update_notable(
 }
 
 async fn delete_notable(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<StatusCode> {
     let row = get_notable(&pool, &slug).await?;
@@ -1098,21 +1101,21 @@ async fn delete_notable(
     let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
-        sqlx::query("UPDATE notable_frequencies SET deleted = 1, source = 'user' WHERE slug = ?")
+        sqlx::query("UPDATE notable_frequencies SET deleted = 1, source = 'user' WHERE slug = $1")
             .bind(&slug).execute(&pool).await?;
     } else {
-        sqlx::query("DELETE FROM notable_frequencies WHERE slug = ?")
+        sqlx::query("DELETE FROM notable_frequencies WHERE slug = $1")
             .bind(&slug).execute(&pool).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn restore_notable(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<NotableFrequency>> {
     let result = sqlx::query(
-        "UPDATE notable_frequencies SET deleted = 0, source = 'user' WHERE slug = ?",
+        "UPDATE notable_frequencies SET deleted = 0, source = 'user' WHERE slug = $1",
     )
     .bind(&slug).execute(&pool).await?;
     if result.rows_affected() == 0 {
@@ -1152,7 +1155,7 @@ struct HomeInput {
     grid: Option<String>,
 }
 
-async fn get_home(pool: &SqlitePool) -> ApiResult<Option<HomeLocation>> {
+async fn get_home(pool: &Pool) -> ApiResult<Option<HomeLocation>> {
     let row = sqlx::query_as::<_, (String, f64, f64)>(
         "SELECT label, latitude, longitude FROM home_location WHERE id = 1",
     )
@@ -1166,12 +1169,12 @@ async fn get_home(pool: &SqlitePool) -> ApiResult<Option<HomeLocation>> {
     }))
 }
 
-async fn home_location(State(pool): State<SqlitePool>) -> ApiResult<Json<Option<HomeLocation>>> {
+async fn home_location(State(pool): State<Pool>) -> ApiResult<Json<Option<HomeLocation>>> {
     Ok(Json(get_home(&pool).await?))
 }
 
 async fn set_home_location(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<HomeInput>,
 ) -> ApiResult<Json<HomeLocation>> {
     let grid = input.grid.as_deref().map(str::trim).filter(|g| !g.is_empty());
@@ -1196,7 +1199,7 @@ async fn set_home_location(
         }
     };
     sqlx::query(
-        "INSERT INTO home_location (id, label, latitude, longitude) VALUES (1, ?, ?, ?) \
+        "INSERT INTO home_location (id, label, latitude, longitude) VALUES (1, $1, $2, $3) \
          ON CONFLICT(id) DO UPDATE SET label = excluded.label, \
            latitude = excluded.latitude, longitude = excluded.longitude",
     )
@@ -1208,7 +1211,7 @@ async fn set_home_location(
     Ok(Json(get_home(&pool).await?.unwrap()))
 }
 
-async fn clear_home_location(State(pool): State<SqlitePool>) -> ApiResult<StatusCode> {
+async fn clear_home_location(State(pool): State<Pool>) -> ApiResult<StatusCode> {
     sqlx::query("DELETE FROM home_location WHERE id = 1")
         .execute(&pool)
         .await?;
@@ -1356,9 +1359,9 @@ fn repeater_slug(input: &RepeaterInput) -> String {
         .unwrap_or_else(|| slugify(&input.callsign, input.output_freq_hz))
 }
 
-async fn get_repeater_row(pool: &SqlitePool, slug: &str) -> ApiResult<RepeaterRow> {
+async fn get_repeater_row(pool: &Pool, slug: &str) -> ApiResult<RepeaterRow> {
     Ok(sqlx::query_as::<_, RepeaterRow>(&format!(
-        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE slug = ?"
+        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE slug = $1"
     ))
     .bind(slug)
     .fetch_one(pool)
@@ -1382,12 +1385,12 @@ fn decorate_repeater(row: RepeaterRow, home: &Option<HomeLocation>) -> Repeater 
 }
 
 async fn list_repeaters(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<Repeater>>> {
     let include_deleted = query.include_deleted.unwrap_or(0) != 0;
     let rows = sqlx::query_as::<_, RepeaterRow>(&format!(
-        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE (? = 1 OR deleted = 0) \
+        "SELECT {REPEATER_COLUMNS} FROM repeaters WHERE ($1 = 1 OR deleted = 0) \
          ORDER BY output_freq_hz, callsign"
     ))
     .bind(if include_deleted { 1_i64 } else { 0 })
@@ -1408,17 +1411,17 @@ async fn list_repeaters(
 }
 
 /// Insert or replace by slug in the user layer. Returns true if new.
-async fn upsert_repeater(pool: &SqlitePool, input: &RepeaterInput) -> ApiResult<bool> {
+async fn upsert_repeater(pool: &Pool, input: &RepeaterInput) -> ApiResult<bool> {
     validate_repeater(input)?;
     let slug = repeater_slug(input);
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = ?")
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = $1")
         .bind(&slug)
         .fetch_optional(pool)
         .await?;
     sqlx::query(
         "INSERT INTO repeaters (slug, callsign, output_freq_hz, offset_hz, tone_hz, mode, city, \
            province_state, country, latitude, longitude, sponsor, notes, retired_as_of, source, locked, deleted) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 0, 0) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'user', 0, 0) \
          ON CONFLICT(slug) DO UPDATE SET callsign = excluded.callsign, \
            output_freq_hz = excluded.output_freq_hz, offset_hz = excluded.offset_hz, \
            tone_hz = excluded.tone_hz, mode = excluded.mode, city = excluded.city, \
@@ -1438,12 +1441,12 @@ async fn upsert_repeater(pool: &SqlitePool, input: &RepeaterInput) -> ApiResult<
 }
 
 async fn create_repeater(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<RepeaterInput>,
 ) -> ApiResult<(StatusCode, Json<Repeater>)> {
     validate_repeater(&input)?;
     let slug = repeater_slug(&input);
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = ?")
+    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = $1")
         .bind(&slug)
         .fetch_optional(&pool)
         .await?;
@@ -1456,13 +1459,13 @@ async fn create_repeater(
 }
 
 async fn update_repeater(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
     Json(mut input): Json<RepeaterInput>,
 ) -> ApiResult<Json<Repeater>> {
     input.slug = Some(slug.clone());
     validate_repeater(&input)?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = ?")
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM repeaters WHERE slug = $1")
         .bind(&slug)
         .fetch_optional(&pool)
         .await?;
@@ -1475,7 +1478,7 @@ async fn update_repeater(
 }
 
 async fn delete_repeater(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<StatusCode> {
     let row = get_repeater_row(&pool, &slug).await?;
@@ -1486,20 +1489,20 @@ async fn delete_repeater(
     let seed = overlay::read_seed_rows(&overlay::data_dir(), def)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if seed.iter().any(|r| r.get("slug").map(|s| s.as_str()) == Some(slug.as_str())) {
-        sqlx::query("UPDATE repeaters SET deleted = 1, source = 'user' WHERE slug = ?")
+        sqlx::query("UPDATE repeaters SET deleted = 1, source = 'user' WHERE slug = $1")
             .bind(&slug).execute(&pool).await?;
     } else {
-        sqlx::query("DELETE FROM repeaters WHERE slug = ?")
+        sqlx::query("DELETE FROM repeaters WHERE slug = $1")
             .bind(&slug).execute(&pool).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn restore_repeater(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Repeater>> {
-    let result = sqlx::query("UPDATE repeaters SET deleted = 0, source = 'user' WHERE slug = ?")
+    let result = sqlx::query("UPDATE repeaters SET deleted = 0, source = 'user' WHERE slug = $1")
         .bind(&slug).execute(&pool).await?;
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "repeater not found".into()));
@@ -1661,7 +1664,7 @@ fn parse_repeater_csv(text: &str) -> (String, Vec<RepeaterInput>, usize, Vec<Str
 }
 
 async fn import_repeaters(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(input): Json<ImportInput>,
 ) -> ApiResult<Json<ImportResult>> {
     let (format, inputs, mut skipped, errors) = parse_repeater_csv(&input.csv);
@@ -1726,7 +1729,7 @@ struct RepeaterExportQuery {
 }
 
 async fn export_repeaters(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Query(query): Query<RepeaterExportQuery>,
 ) -> ApiResult<Response> {
     let format = query.format.as_deref().unwrap_or("chirp");
@@ -1918,7 +1921,7 @@ fn percent_encode(s: &str) -> String {
         .collect()
 }
 
-async fn fetch_repeaters_cli(pool: &SqlitePool, args: &[String]) -> anyhow::Result<i32> {
+async fn fetch_repeaters_cli(pool: &Pool, args: &[String]) -> anyhow::Result<i32> {
     let flag = |name: &str| {
         args.iter()
             .find_map(|a| a.strip_prefix(&format!("--{name}=")))
@@ -2017,7 +2020,7 @@ fn internal<T>(r: anyhow::Result<T>) -> ApiResult<T> {
 }
 
 async fn settings_collections(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
 ) -> ApiResult<Json<Vec<overlay::CollectionStatus>>> {
     let dir = overlay::data_dir();
     let mut out = Vec::new();
@@ -2028,7 +2031,7 @@ async fn settings_collections(
 }
 
 async fn settings_reload(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(action): Json<SettingsAction>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let dir = overlay::data_dir();
@@ -2048,7 +2051,7 @@ async fn settings_reload(
 }
 
 async fn settings_reset(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(action): Json<SettingsAction>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let dir = overlay::data_dir();
@@ -2061,7 +2064,7 @@ async fn settings_reset(
 }
 
 async fn settings_export(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Json(action): Json<SettingsAction>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let dir = overlay::data_dir();
@@ -2095,7 +2098,7 @@ pub(crate) fn validate_log_input(input: &LogInput) -> ApiResult<()> {
 pub(crate) const LOG_COLUMNS: &str = "id, heard_at, freq_hz, mode, station, rst, receiver,     antenna, notes, latitude, longitude, club_id, author_sub";
 
 async fn list_log(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Query(query): Query<LogQuery>,
 ) -> ApiResult<Json<Vec<LogEntry>>> {
@@ -2103,7 +2106,7 @@ async fn list_log(
     // (thousands of rows at most) and this keeps the SQL trivially
     // portable to PostgreSQL later.
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? AND club_id IS NULL \
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = $1 AND club_id IS NULL \
          ORDER BY heard_at DESC, id DESC"
     ))
     .bind(&user.sub)
@@ -2131,13 +2134,13 @@ fn filter_log(rows: Vec<LogEntry>, query: &LogQuery) -> Vec<LogEntry> {
 }
 
 async fn get_log(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<LogEntry>> {
     // Another user's entry is a 404, not a 403: no existence leak.
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = $1 AND owner_sub = $2 AND club_id IS NULL"
     ))
     .bind(id)
     .bind(&user.sub)
@@ -2147,14 +2150,14 @@ async fn get_log(
 }
 
 async fn create_log(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Json(input): Json<LogInput>,
 ) -> ApiResult<(StatusCode, Json<LogEntry>)> {
     validate_log_input(&input)?;
-    let id = sqlx::query(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude, owner_sub, author_sub) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -2168,11 +2171,10 @@ async fn create_log(
     .bind(input.longitude)
     .bind(&user.sub)
     .bind(&user.sub)
-    .execute(&pool)
-    .await?
-    .last_insert_rowid();
+    .fetch_one(&pool)
+    .await?;
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = $1 AND owner_sub = $2 AND club_id IS NULL"
     ))
     .bind(id)
     .bind(&user.sub)
@@ -2182,15 +2184,15 @@ async fn create_log(
 }
 
 async fn update_log(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(id): Path<i64>,
     Json(input): Json<LogInput>,
 ) -> ApiResult<Json<LogEntry>> {
     validate_log_input(&input)?;
     let result = sqlx::query(
-        "UPDATE log_entries SET heard_at = ?, freq_hz = ?, mode = ?, station = ?, rst = ?, \
-         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? WHERE id = ? AND owner_sub = ? AND club_id IS NULL",
+        "UPDATE log_entries SET heard_at = $1, freq_hz = $2, mode = $3, station = $4, rst = $5, \
+         receiver = $6, antenna = $7, notes = $8, latitude = $9, longitude = $10 WHERE id = $11 AND owner_sub = $12 AND club_id IS NULL",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -2213,11 +2215,11 @@ async fn update_log(
 }
 
 async fn delete_log(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let result = sqlx::query("DELETE FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL")
+    let result = sqlx::query("DELETE FROM log_entries WHERE id = $1 AND owner_sub = $2 AND club_id IS NULL")
         .bind(id)
         .bind(&user.sub)
         .execute(&pool)
@@ -2229,11 +2231,11 @@ async fn delete_log(
 }
 
 async fn export_csv(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
 ) -> ApiResult<Response> {
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? AND club_id IS NULL ORDER BY heard_at ASC, id ASC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = $1 AND club_id IS NULL ORDER BY heard_at ASC, id ASC"
     ))
     .bind(&user.sub)
     .fetch_all(&pool)
@@ -2252,11 +2254,11 @@ async fn export_csv(
 }
 
 async fn export_adif(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
 ) -> ApiResult<Response> {
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? AND club_id IS NULL ORDER BY heard_at ASC, id ASC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = $1 AND club_id IS NULL ORDER BY heard_at ASC, id ASC"
     ))
     .bind(&user.sub)
     .fetch_all(&pool)
@@ -2378,15 +2380,8 @@ pub(crate) fn log_to_adif(rows: &[LogEntry]) -> String {
 
 // ---------- CLI + main ----------
 
-async fn connect() -> anyhow::Result<SqlitePool> {
-    let database_url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| "sqlite://bandscope.db?mode=rwc".to_string());
-    let pool = SqlitePoolOptions::new()
-        .max_connections(5)
-        .connect(&database_url)
-        .await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
-    Ok(pool)
+async fn connect() -> anyhow::Result<Pool> {
+    db::connect(&db::DbConfig::from_env()).await
 }
 
 fn print_diff(name: &str, diff: &overlay::Diff) {
@@ -2402,10 +2397,104 @@ fn print_diff(name: &str, diff: &overlay::Diff) {
     for key in &diff.removed { println!("  - {key}"); }
 }
 
+
+fn parse_to_url(args: &[String]) -> anyhow::Result<String> {
+    let mut url = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--to" => {
+                url = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--schema" => i += 2,
+            "--wipe" | "--verbose" => i += 1,
+            other => anyhow::bail!("unknown argument: {other}"),
+        }
+    }
+    url.ok_or_else(|| {
+        anyhow::anyhow!("usage: bandscope test-db|migrate-db --to <url> [--schema <name>] [--wipe] [--verbose]")
+    })
+}
+
+fn parse_schema(args: &[String]) -> String {
+    args.windows(2)
+        .find(|w| w[0] == "--schema")
+        .map(|w| w[1].clone())
+        .unwrap_or_default()
+}
+
+async fn test_db_cli(args: &[String]) -> anyhow::Result<i32> {
+    let verbose = args.iter().any(|a| a == "--verbose");
+    let target = backend::target_from_url_schema(&parse_to_url(args)?, &parse_schema(args))?;
+    match backend::test_connect(&target).await {
+        Ok(()) => {
+            println!("connection OK: {}", target.display);
+            Ok(0)
+        }
+        Err(e) => {
+            eprintln!("connection FAILED: {} ({})", target.display, e.message);
+            if verbose {
+                // Sanitized when categorized: no password, no
+                // credential-bearing URL.
+                eprintln!("detail: {}", e.detail);
+            }
+            Ok(1)
+        }
+    }
+}
+
+async fn migrate_db_cli(args: &[String]) -> anyhow::Result<i32> {
+    let wipe = args.iter().any(|a| a == "--wipe");
+    let verbose = args.iter().any(|a| a == "--verbose");
+    let target = backend::target_from_url_schema(&parse_to_url(args)?, &parse_schema(args))?;
+    let config = db::DbConfig::from_env();
+    let current = backend::target_from_url_schema(&config.database_url, &config.db_schema)?;
+    eprintln!(
+        "migrating {} -> {}{}",
+        current.display,
+        target.display,
+        if wipe { " (WIPE target first)" } else { "" }
+    );
+    eprintln!("note: stop the Bandscope server first; the CLI cannot pause a running server.");
+    let pool = db::connect(&config).await?;
+    match backend::migrate(&pool, &current, &target, wipe).await {
+        Ok(report) => {
+            for count in &report.counts {
+                println!("  {:<22} {} rows", count.table, count.rows);
+            }
+            println!("Database migration complete.");
+            println!("Sessions were not migrated: everyone logs in again (Janus mode).");
+            println!("Keep DATA_DIR ({}): seed + overlay files live there, not in the database.", overlay::data_dir().display());
+            println!("Please update your environment to:");
+            for line in target.env_assignment().lines() {
+                println!("  {line}");
+            }
+            println!("then restart Bandscope. The old database is untouched as a fallback.");
+            Ok(0)
+        }
+        Err(e) => {
+            eprintln!("migration FAILED: {}", e.message);
+            if verbose {
+                eprintln!("detail: {}", e.detail);
+            }
+            Ok(1)
+        }
+    }
+}
+
 /// Hand-rolled parsing, matching the existing style: four verbs, no
 /// nested flags worth a dependency. (Periodic Lab may choose clap;
 /// Bandscope's surface is small enough to stay explicit.)
 async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
+    // Backend migration twins (src/backend.rs): test-db probes a
+    // target without touching the configured database; migrate-db
+    // copies from it. Same code as the Settings wizard.
+    match args[0].as_str() {
+        "test-db" => return test_db_cli(&args[1..]).await,
+        "migrate-db" => return migrate_db_cli(&args[1..]).await,
+        _ => {}
+    }
     let pool = connect().await?;
     let dir = overlay::data_dir();
     let only = args.iter().find_map(|a| a.strip_prefix("--only="));
@@ -2471,10 +2560,17 @@ async fn run_cli(args: &[String]) -> anyhow::Result<i32> {
             println!("usage: bandscope [seed|check|export [--overlay|--seed]|apply-overlay] [--only=<collection>]");
             println!("       bandscope fetch repeaters [--country=Canada] [--state=Ontario]   (needs REPEATERBOOK_TOKEN)");
             println!("       bandscope fetch sunspots   (refresh data/sunspots.csv from WDC-SILSO)");
+            println!("       bandscope test-db --to <url> [--schema <name>] [--verbose]");
+            println!("       bandscope migrate-db --to <url> [--schema <name>] [--wipe] [--verbose]");
+            println!("                                copy all data to a new backend (SQLite/PostgreSQL);");
+            println!("                                sessions do not migrate. Stop the server first,");
+            println!("                                then update DATABASE_URL (+ BANDSCOPE_DB_SCHEMA)");
+            println!("                                in your environment and restart — Bandscope");
+            println!("                                never writes .env (it may be a Helm secret).");
             println!("       bandscope            serve the API");
             Ok(0)
         }
-        other => anyhow::bail!("unknown command '{other}' (try: seed, check, export, apply-overlay, help)"),
+        other => anyhow::bail!("unknown command '{other}' (try: seed, check, export, apply-overlay, test-db, migrate-db, help)"),
     }
 }
 
@@ -2488,7 +2584,14 @@ async fn main() -> anyhow::Result<()> {
     let bind_addr: SocketAddr = std::env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3000".to_string())
         .parse()?;
-    let pool = connect().await?;
+    let db_config = db::DbConfig::from_env();
+    let pool = db::connect(&db_config).await?;
+    println!(
+        "database: {}",
+        backend::target_from_url_schema(&db_config.database_url, &db_config.db_schema)
+            .map(|t| t.display)
+            .unwrap_or_else(|_| "unknown".into())
+    );
     // First run only: empty tables load seed + overlay. After that the
     // DB is the working store; reload/export are explicit Settings/CLI
     // actions, never a startup side effect.
@@ -2508,7 +2611,8 @@ async fn main() -> anyhow::Result<()> {
         }
     );
     let auth_state = auth::AuthState::new(pool.clone(), auth_config);
-    let app = build_app(pool, auth_state);
+    let backend_state = backend::BackendState::new(pool.clone(), db_config);
+    let app = build_app(pool, auth_state, backend_state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     println!("bandscope api listening on http://{bind_addr}");
@@ -2518,7 +2622,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build_app(pool: SqlitePool, auth_state: auth::AuthState) -> Router {
+fn build_app(pool: Pool, auth_state: auth::AuthState, backend_state: backend::BackendState) -> Router {
     let janus_mode = auth_state.config.mode == auth::AuthMode::Janus;
     let app = Router::new()
         .route("/api/health", get(health))
@@ -2578,9 +2682,16 @@ fn build_app(pool: SqlitePool, auth_state: auth::AuthState) -> Router {
         .merge(logbook_api::logbook_api_routes().with_state(auth_state.clone()))
         .merge(notifications::notification_routes().with_state(auth_state.clone()))
         .merge(auth::auth_routes().with_state(auth_state.clone()))
+        .merge(backend::backend_routes().with_state(backend_state.clone()))
         .layer(axum::middleware::from_fn_with_state(
             auth_state,
             auth::auth_middleware,
+        ))
+        // Outermost: during a backend migration, writes get a
+        // clear 503 before auth/session work touches the source.
+        .layer(axum::middleware::from_fn_with_state(
+            backend_state.maintenance.clone(),
+            backend::maintenance_guard,
         ));
     if janus_mode {
         // Same-origin only: the SPA is served by nginx on this
@@ -2735,12 +2846,7 @@ mod tests {
 
     #[tokio::test]
     async fn overlay_lifecycle_first_run_export_reload_apply() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_pool().await;
         let dir = std::env::temp_dir().join(format!("bandscope-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -3075,7 +3181,7 @@ mod tests {
     }
     // ----- Janus auth: HTTP authorization matrix -----
 
-    pub(crate) async fn auth_test_app(mode: auth::AuthMode) -> (Router, SqlitePool) {
+    pub(crate) async fn auth_test_app(mode: auth::AuthMode) -> (Router, Pool) {
         auth_test_app_with_internal(mode, "http://janus.test").await
     }
 
@@ -3084,13 +3190,18 @@ mod tests {
     pub(crate) async fn auth_test_app_with_internal(
         mode: auth::AuthMode,
         internal_url: &str,
-    ) -> (Router, SqlitePool) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    ) -> (Router, Pool) {
+        let (app, pool, _) = auth_test_app_with_backend(mode, internal_url).await;
+        (app, pool)
+    }
+
+    /// Same, also returning the backend-wizard state (maintenance
+    /// flag) for the migration gating tests.
+    pub(crate) async fn auth_test_app_with_backend(
+        mode: auth::AuthMode,
+        internal_url: &str,
+    ) -> (Router, Pool, backend::BackendState) {
+        let pool = crate::db::test_pool().await;
         let config = auth::AuthConfig {
             mode,
             issuer_url: "http://janus.test".into(),
@@ -3100,15 +3211,26 @@ mod tests {
             public_url: "http://localhost:8080".into(),
             cookie_secure: false,
         };
-        let app = build_app(pool.clone(), auth::AuthState::new(pool.clone(), config));
-        (app, pool)
+        let backend_state = backend::BackendState::new(
+            pool.clone(),
+            db::DbConfig {
+                database_url: "sqlite::memory:".into(),
+                db_schema: String::new(),
+            },
+        );
+        let app = build_app(
+            pool.clone(),
+            auth::AuthState::new(pool.clone(), config),
+            backend_state.clone(),
+        );
+        (app, pool, backend_state)
     }
 
-    pub(crate) async fn add_session(pool: &SqlitePool, sub: &str, roles: &[&str]) -> (String, String) {
+    pub(crate) async fn add_session(pool: &Pool, sub: &str, roles: &[&str]) -> (String, String) {
         let t = 1_700_000_000i64;
         sqlx::query(
             "INSERT INTO app_users (sub, username, display_name, colour, roles_json, \
-             first_seen_at, last_login_at) VALUES (?, ?, ?, '#22d3ee', ?, ?, ?)",
+             first_seen_at, last_login_at) VALUES ($1, $2, $3, '#22d3ee', $4, $5, $6)",
         )
         .bind(sub)
         .bind(sub)
@@ -3123,7 +3245,7 @@ mod tests {
         let csrf = format!("csrf-{sub}");
         sqlx::query(
             "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, \
-             last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+             last_seen_at) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(auth::hash_token(&token))
         .bind(sub)
@@ -3203,7 +3325,7 @@ mod tests {
         for (owner, station) in [("reader-sub", "VE3READ"), ("editor-sub", "VE3EDIT"), ("local", "VE3LOCAL")] {
             sqlx::query(
                 "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub) \
-                 VALUES ('2026-12-19T00:00:00Z', 7074000, ?, ?)",
+                 VALUES ('2026-12-19T00:00:00Z', 7074000, $1, $2)",
             )
             .bind(station)
             .bind(owner)
@@ -3303,6 +3425,131 @@ mod tests {
         assert!(body.contains("standalone"), "{body}");
     }
 
+
+    /// Backend wizard gating (Travis, 2026-12-19): Settings page,
+    /// standalone can do it (single local user), Janus mode
+    /// requires the app admin role — anonymous/read/edit denied.
+    #[tokio::test]
+    async fn backend_wizard_gating_standalone_and_janus() {
+        let target_path = std::env::temp_dir().join(format!(
+            "bandscope-wizard-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&target_path);
+        let target = serde_json::json!({
+            "target": { "kind": "sqlite", "sqlite_path": target_path.display().to_string() }
+        });
+
+        // Standalone: the implicit local user reaches status,
+        // test-connect and migrate with no session at all.
+        let (app, pool) = auth_test_app(auth::AuthMode::Standalone).await;
+        // A row in the source, so the migrated target is genuinely
+        // non-empty for the WIPE-guard checks below.
+        sqlx::query(
+            "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub) \
+             VALUES ('2026-12-19T00:00:00Z', 7074000, 'VE3ABC', 'local')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, body) = call(&app, "GET", "/api/settings/backend", None, false, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"backend\":\"sqlite\""), "{body}");
+        assert_eq!(
+            call(&app, "POST", "/api/settings/backend/test", None, false, Some(target.clone())).await.0,
+            StatusCode::OK
+        );
+        let (status, body) = call(
+            &app, "POST", "/api/settings/backend/migrate", None, false, Some(target.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("DATABASE_URL=sqlite://"), "{body}");
+        assert!(body.contains("does not write .env"), "{body}");
+
+        // Janus mode: anonymous 401, read/edit 403, admin allowed.
+        let (app, pool, backend_state) =
+            auth_test_app_with_backend(auth::AuthMode::Janus, "http://janus.test").await;
+        let reader = add_session(&pool, "reader-sub", &["login", "read"]).await;
+        let editor = add_session(&pool, "editor-sub", &["login", "read", "edit"]).await;
+        let admin = add_session(&pool, "admin-sub", &["admin"]).await;
+        for (method, uri) in [
+            ("GET", "/api/settings/backend"),
+            ("POST", "/api/settings/backend/test"),
+            ("POST", "/api/settings/backend/migrate"),
+        ] {
+            assert_eq!(
+                call(&app, method, uri, None, false, Some(target.clone())).await.0,
+                StatusCode::UNAUTHORIZED,
+                "anon {method} {uri}"
+            );
+            for (who, session) in [("reader", &reader), ("editor", &editor)] {
+                assert_eq!(
+                    call(&app, method, uri, Some(session), true, Some(target.clone())).await.0,
+                    StatusCode::FORBIDDEN,
+                    "{who} {method} {uri}"
+                );
+            }
+        }
+        // Admin: status + test-connect OK; CSRF still applies.
+        assert_eq!(
+            call(&app, "GET", "/api/settings/backend", Some(&admin), false, None).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/settings/backend/test", Some(&admin), false, Some(target.clone())).await.0,
+            StatusCode::FORBIDDEN,
+            "admin without CSRF header"
+        );
+        assert_eq!(
+            call(&app, "POST", "/api/settings/backend/test", Some(&admin), true, Some(target.clone())).await.0,
+            StatusCode::OK
+        );
+        // The standalone run above populated the target: migrating
+        // into it now needs the typed WIPE confirmation.
+        let (status, body) = call(
+            &app, "POST", "/api/settings/backend/migrate", Some(&admin), true, Some(target.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("non-empty"), "{body}");
+        let mut wipe_body = target.clone();
+        wipe_body["wipe"] = serde_json::json!(true);
+        let (status, body) = call(
+            &app, "POST", "/api/settings/backend/migrate", Some(&admin), true, Some(wipe_body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("type WIPE"), "{body}");
+        wipe_body["confirm"] = serde_json::json!("WIPE");
+        let (status, body) = call(
+            &app, "POST", "/api/settings/backend/migrate", Some(&admin), true, Some(wipe_body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Maintenance mode: writes 503, reads + status poll live.
+        backend_state
+            .maintenance
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            call(&app, "POST", "/api/log", Some(&admin), true,
+                 Some(serde_json::json!({"heard_at":"2026-12-19T01:00:00Z","freq_hz":7074000}))).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            call(&app, "GET", "/api/allocations", None, false, None).await.0,
+            StatusCode::OK
+        );
+        let (status, body) =
+            call(&app, "GET", "/api/settings/backend", Some(&admin), false, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"maintenance\":true"), "{body}");
+        backend_state
+            .maintenance
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Anonymous public read must be clean: public pages fetch
     /// personal data only through the auth-gated helpers, never
     /// /api/log directly (Travis screenshot 2026-12-19: red 401
@@ -3335,9 +3582,10 @@ mod tests {
         let clubs = include_str!("clubs.rs");
         let logbook_api = include_str!("logbook_api.rs");
         let notifications = include_str!("notifications.rs");
+        let backend = include_str!("backend.rs");
         let nginx = include_str!("../docker/nginx.conf");
         let mut prefixes = std::collections::BTreeSet::new();
-        for src in [main, auth, clubs, logbook_api, notifications] {
+        for src in [main, auth, clubs, logbook_api, notifications, backend] {
             for cap in src.match_indices(".route(\"") {
                 let rest = &src[cap.0 + 8..];
                 if let Some(end) = rest.find('"') {

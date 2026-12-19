@@ -7,7 +7,17 @@ services:
   api:
     build: { context: ., target: api }
     environment:
-      DATABASE_URL: sqlite:///app/db/bandscope.db?mode=rwc
+      # SQLite by default (db volume). To run on your own
+      # PostgreSQL instead, set DATABASE_URL (+ BANDSCOPE_DB_SCHEMA
+      # for a dedicated schema in a shared database) in .env —
+      # compose deliberately has NO Postgres service; the Settings
+      # backend wizard migrates the data, then you update .env
+      # and restart. From inside the container, a Postgres on the
+      # host is host.docker.internal (see extra_hosts below).
+      # Note: compose interpolates $ in .env values — write a
+      # literal $ in a password as $$.
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///app/db/bandscope.db?mode=rwc}
+      BANDSCOPE_DB_SCHEMA: ${BANDSCOPE_DB_SCHEMA:-}
       DATA_DIR: /app/data
       # standalone (default) or janus — see README "Authentication".
       # JANUS_ISSUER_URL is the public issuer browsers see and must

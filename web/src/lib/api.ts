@@ -514,6 +514,43 @@ export const settingsExport = (collection: string | null, mode: 'overlay' | 'see
 		{ collection, mode }
 	);
 
+// ---------- backend migration wizard (Settings; admin-only) ----------
+
+export interface BackendStatus {
+	current: { backend: string; display: string };
+	maintenance: boolean;
+}
+
+export interface BackendTarget {
+	kind: 'postgres' | 'sqlite';
+	host: string;
+	port: number;
+	database: string;
+	schema: string;
+	username: string;
+	password: string;
+	sqlite_path: string;
+}
+
+export interface BackendMigrationResult {
+	ok: boolean;
+	counts: { table: string; rows: number }[];
+	target: string;
+	env_assignment: string;
+	env_assignment_masked: string;
+	warnings: string[];
+}
+
+export const fetchBackendStatus = () => getJson<BackendStatus>('/api/settings/backend');
+export const backendTest = (target: BackendTarget) =>
+	sendJson<{ ok: boolean; target: string }>('/api/settings/backend/test', 'POST', { target });
+export const backendMigrate = (target: BackendTarget, wipe: boolean, confirm: string) =>
+	sendJson<BackendMigrationResult>('/api/settings/backend/migrate', 'POST', {
+		target,
+		wipe,
+		confirm
+	});
+
 // ---------- clubs (Phase B; Janus mode only) ----------
 
 export interface ClubMember {

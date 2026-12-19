@@ -29,7 +29,8 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use sqlx::{FromRow, SqlitePool};
+use crate::db::Pool;
+use sqlx::FromRow;
 
 #[derive(Debug, Clone, FromRow)]
 struct NotificationRow {
@@ -91,7 +92,7 @@ fn safe_link(link: &str) -> &str {
 /// an empty recipient.
 #[allow(clippy::too_many_arguments)]
 pub async fn notify(
-    pool: &SqlitePool,
+    pool: &Pool,
     recipient_sub: &str,
     actor: &CurrentUser,
     kind: &str,
@@ -106,7 +107,7 @@ pub async fn notify(
     sqlx::query(
         "INSERT INTO notifications (user_sub, kind, title, body, link_url, \
          actor_sub, actor_name, club_id, read_at, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)",
     )
     .bind(recipient_sub)
     .bind(kind)
@@ -122,9 +123,9 @@ pub async fn notify(
     Ok(())
 }
 
-async fn unread_count(pool: &SqlitePool, sub: &str) -> ApiResult<i64> {
+async fn unread_count(pool: &Pool, sub: &str) -> ApiResult<i64> {
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM notifications WHERE user_sub = ? AND read_at IS NULL",
+        "SELECT COUNT(*) FROM notifications WHERE user_sub = $1 AND read_at IS NULL",
     )
     .bind(sub)
     .fetch_one(pool)
@@ -154,14 +155,14 @@ async fn list_notifications(
     let unread_only = matches!(q.unread_only.as_deref(), Some("1") | Some("true"));
     let filter = if unread_only { " AND read_at IS NULL" } else { "" };
     let total: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM notifications WHERE user_sub = ?{filter}"
+        "SELECT COUNT(*) FROM notifications WHERE user_sub = $1{filter}"
     ))
     .bind(&user.sub)
     .fetch_one(&state.pool)
     .await?;
     let rows = sqlx::query_as::<_, NotificationRow>(&format!(
-        "SELECT {COLUMNS} FROM notifications WHERE user_sub = ?{filter} \
-         ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+        "SELECT {COLUMNS} FROM notifications WHERE user_sub = $1{filter} \
+         ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3"
     ))
     .bind(&user.sub)
     .bind(limit)
@@ -204,8 +205,8 @@ async fn mark_read(
     // Idempotent: re-marking a read notification keeps its first
     // read_at and still answers 200 — a double-click is not an error.
     let result = sqlx::query(
-        "UPDATE notifications SET read_at = COALESCE(read_at, ?) \
-         WHERE id = ? AND user_sub = ?",
+        "UPDATE notifications SET read_at = COALESCE(read_at, $1) \
+         WHERE id = $2 AND user_sub = $3",
     )
     .bind(crate::auth::now())
     .bind(id)
@@ -216,7 +217,7 @@ async fn mark_read(
         return Err(not_found());
     }
     let row = sqlx::query_as::<_, NotificationRow>(&format!(
-        "SELECT {COLUMNS} FROM notifications WHERE id = ? AND user_sub = ?"
+        "SELECT {COLUMNS} FROM notifications WHERE id = $1 AND user_sub = $2"
     ))
     .bind(id)
     .bind(&user.sub)
@@ -236,7 +237,7 @@ async fn mark_all_read(
         return Ok(Json(serde_json::json!({ "marked_read": 0, "unread_count": 0 })));
     }
     let result = sqlx::query(
-        "UPDATE notifications SET read_at = ? WHERE user_sub = ? AND read_at IS NULL",
+        "UPDATE notifications SET read_at = $1 WHERE user_sub = $2 AND read_at IS NULL",
     )
     .bind(crate::auth::now())
     .bind(&user.sub)
@@ -256,7 +257,7 @@ async fn delete_notification(
     if !state.is_janus() {
         return Err(not_found());
     }
-    let result = sqlx::query("DELETE FROM notifications WHERE id = ? AND user_sub = ?")
+    let result = sqlx::query("DELETE FROM notifications WHERE id = $1 AND user_sub = $2")
         .bind(id)
         .bind(&user.sub)
         .execute(&state.pool)
