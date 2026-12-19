@@ -142,9 +142,6 @@ impl CurrentUser {
     pub fn can_use_personal(&self) -> bool {
         self.has(&["login", "read", "viewer", "edit", "editor", "admin"])
     }
-    pub fn has_api_role(&self) -> bool {
-        self.has(&["api"])
-    }
     /// API-key scopes (Phase C): the `api` role gates the key
     /// itself; read vs write rides on the ordinary app roles.
     pub fn can_read_via_api(&self) -> bool {
@@ -1068,6 +1065,33 @@ mod tests {
             authorize(Requirement::Personal, Some(&api_only)),
             Err(StatusCode::FORBIDDEN)
         );
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_fixed_window() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let state = AuthState::new(
+            pool,
+            AuthConfig {
+                mode: AuthMode::Janus,
+                issuer_url: "http://janus.test".into(),
+                internal_url: "http://janus.test".into(),
+                client_id: "bandscope".into(),
+                client_secret: "x".into(),
+                public_url: "http://localhost:8080".into(),
+                cookie_secure: false,
+            },
+        );
+        assert!(state.rate_limit_ok("key:a", 3));
+        assert!(state.rate_limit_ok("key:a", 3));
+        assert!(state.rate_limit_ok("key:a", 3));
+        assert!(!state.rate_limit_ok("key:a", 3));
+        // A different key has its own window.
+        assert!(state.rate_limit_ok("key:b", 3));
     }
 
     fn sign(key: &SigningKey, kid: &str, claims: serde_json::Value) -> String {

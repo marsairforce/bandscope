@@ -50,7 +50,6 @@ struct ClubRow {
 
 #[derive(Debug, Clone, FromRow)]
 struct MemberRow {
-    club_id: i64,
     user_sub: String,
     role: String,
     status: String,
@@ -62,7 +61,7 @@ struct MemberRow {
     colour: Option<String>,
 }
 
-const MEMBER_COLUMNS: &str = "m.club_id, m.user_sub, m.role, m.status, m.member_since, \
+const MEMBER_COLUMNS: &str = "m.user_sub, m.role, m.status, m.member_since, \
     m.share_logbook, m.joined_at, u.username, u.display_name, u.colour";
 
 fn err(status: StatusCode, msg: &str) -> ApiError {

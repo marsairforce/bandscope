@@ -3072,6 +3072,15 @@ mod tests {
     // ----- Janus auth: HTTP authorization matrix -----
 
     pub(crate) async fn auth_test_app(mode: auth::AuthMode) -> (Router, SqlitePool) {
+        auth_test_app_with_internal(mode, "http://janus.test").await
+    }
+
+    /// Same, with the Janus internal URL pointed at a mock server
+    /// (logbook API introspection tests).
+    pub(crate) async fn auth_test_app_with_internal(
+        mode: auth::AuthMode,
+        internal_url: &str,
+    ) -> (Router, SqlitePool) {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -3081,7 +3090,7 @@ mod tests {
         let config = auth::AuthConfig {
             mode,
             issuer_url: "http://janus.test".into(),
-            internal_url: "http://janus.test".into(),
+            internal_url: internal_url.into(),
             client_id: "bandscope".into(),
             client_secret: "test-secret".into(),
             public_url: "http://localhost:8080".into(),
