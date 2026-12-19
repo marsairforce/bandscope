@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import {
 		GLOSSARY_CATEGORIES,
@@ -414,6 +415,12 @@
 		});
 	}
 </script>
+
+{#if auth.loaded && isJanus() && !isAdmin()}
+	<h1>Login required</h1>
+	<p class="muted">Settings are admin-only. Log in with an account holding the Bandscope admin role.</p>
+	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+{:else}
 
 <h1>Settings — data collections</h1>
 <p class="muted">
@@ -952,6 +959,8 @@
 		</tbody>
 	</table>
 </section>
+
+{/if}
 
 <style>
 	section {

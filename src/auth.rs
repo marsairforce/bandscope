@@ -1,0 +1,888 @@
+//! Janus indoctrination: AUTH_MODE=standalone|janus.
+//!
+//! Standalone is a feature, not a dev escape hatch: a fresh clone is
+//! a working single-user app with an implicit local admin and no
+//! identity server required. Janus mode makes the reference half
+//! public-read, gates writes/settings behind roles, and partitions
+//! the station logbook per user (owner = Janus `sub`).
+//!
+//! Rust note for Travis: authorization lives in ONE middleware that
+//! classifies (method, path) -> Requirement and inserts a
+//! `CurrentUser` extension. Handlers keep taking `State<SqlitePool>`
+//! as before; only the logbook handlers also take the extension.
+//! That avoided rewriting every handler signature to carry auth.
+
+use axum::{
+    Json, Router,
+    extract::{Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
+pub const SESSION_COOKIE: &str = "bandscope_session";
+pub const CSRF_COOKIE: &str = "bandscope_csrf";
+const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
+const FLOW_TTL_SECS: i64 = 600;
+pub const LOCAL_SUB: &str = "local";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AuthMode {
+    Standalone,
+    Janus,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthConfig {
+    pub mode: AuthMode,
+    pub issuer_url: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub public_url: String,
+    pub cookie_secure: bool,
+}
+
+impl AuthConfig {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let mode = match std::env::var("AUTH_MODE")
+            .unwrap_or_else(|_| "standalone".into())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "standalone" => AuthMode::Standalone,
+            "janus" => AuthMode::Janus,
+            other => anyhow::bail!("AUTH_MODE must be standalone or janus, got '{other}'"),
+        };
+        let cfg = Self {
+            mode,
+            issuer_url: env_trim("JANUS_ISSUER_URL"),
+            client_id: std::env::var("JANUS_CLIENT_ID").unwrap_or_else(|_| "bandscope".into()),
+            client_secret: std::env::var("JANUS_CLIENT_SECRET").unwrap_or_default(),
+            public_url: env_trim("PUBLIC_URL"),
+            cookie_secure: std::env::var("COOKIE_SECURE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+        };
+        if cfg.mode == AuthMode::Janus {
+            anyhow::ensure!(!cfg.issuer_url.is_empty(), "AUTH_MODE=janus needs JANUS_ISSUER_URL");
+            anyhow::ensure!(!cfg.client_secret.is_empty(), "AUTH_MODE=janus needs JANUS_CLIENT_SECRET");
+            anyhow::ensure!(!cfg.public_url.is_empty(), "AUTH_MODE=janus needs PUBLIC_URL");
+        }
+        Ok(cfg)
+    }
+    fn redirect_uri(&self) -> String {
+        format!("{}/auth/callback", self.public_url)
+    }
+}
+
+fn env_trim(name: &str) -> String {
+    std::env::var(name)
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CurrentUser {
+    pub sub: String,
+    pub username: String,
+    pub display_name: String,
+    pub picture: Option<String>,
+    pub colour: String,
+    pub roles: Vec<String>,
+}
+
+impl CurrentUser {
+    pub fn local() -> Self {
+        Self {
+            sub: LOCAL_SUB.into(),
+            username: "local".into(),
+            display_name: "Local user".into(),
+            picture: None,
+            colour: "#22d3ee".into(),
+            roles: vec!["admin".into(), "edit".into(), "read".into(), "login".into()],
+        }
+    }
+    fn has(&self, names: &[&str]) -> bool {
+        self.roles.iter().any(|r| names.contains(&r.as_str()))
+    }
+    pub fn is_admin(&self) -> bool {
+        self.has(&["admin"])
+    }
+    pub fn can_edit(&self) -> bool {
+        self.has(&["edit", "editor", "admin"])
+    }
+    /// Any app role that means "may use the personal layer". `api`
+    /// alone does not: it gates API keys, not a browser session.
+    pub fn can_use_personal(&self) -> bool {
+        self.has(&["login", "read", "viewer", "edit", "editor", "admin"])
+    }
+}
+
+#[derive(Clone)]
+pub struct AuthState {
+    pub pool: SqlitePool,
+    pub config: Arc<AuthConfig>,
+    discovery: Arc<RwLock<Option<Discovery>>>,
+}
+
+impl AuthState {
+    pub fn new(pool: SqlitePool, config: AuthConfig) -> Self {
+        Self {
+            pool,
+            config: Arc::new(config),
+            discovery: Arc::new(RwLock::new(None)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Discovery {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    jwks_uri: String,
+    #[serde(default)]
+    end_session_endpoint: Option<String>,
+    #[serde(skip)]
+    jwks: serde_json::Value,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn random_token() -> String {
+    let mut buf = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+pub(crate) fn hash_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pct(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    raw.split(';').find_map(|part| {
+        let (k, v) = part.trim().split_once('=')?;
+        (k == name).then(|| v.to_string())
+    })
+}
+
+fn set_cookie(name: &str, value: &str, http_only: bool, secure: bool, max_age: i64) -> String {
+    let mut c = format!("{name}={value}; Path=/; SameSite=Lax; Max-Age={max_age}");
+    if http_only {
+        c.push_str("; HttpOnly");
+    }
+    if secure {
+        c.push_str("; Secure");
+    }
+    c
+}
+
+// ---------- route classification ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requirement {
+    Public,
+    /// Logged in with a personal-layer role (logbook, repeaters, home read).
+    Personal,
+    /// Reference-data mutations.
+    Editor,
+    /// Settings + home-location writes.
+    Admin,
+}
+
+pub fn classify(method: &Method, path: &str, query: Option<&str>) -> Requirement {
+    if path == "/api/health" || path == "/api/me" || path.starts_with("/auth/") {
+        return Requirement::Public;
+    }
+    let write = !matches!(*method, Method::GET | Method::HEAD);
+    // Deleted-row views are an editor tool, not public reference.
+    let include_deleted = query
+        .map(|q| q.split('&').any(|p| p == "include_deleted=1"))
+        .unwrap_or(false);
+
+    if path.starts_with("/api/log") || path.starts_with("/api/repeaters") {
+        return if write { Requirement::Editor } else { Requirement::Personal }
+            .max_personal_for_log(path);
+    }
+    if path == "/api/settings/home" {
+        // Coordinates are never public; any granted user may read
+        // (guide/repeaters derive solar/distance from home), only
+        // admin may change them.
+        return if write { Requirement::Admin } else { Requirement::Personal };
+    }
+    if path.starts_with("/api/settings/") {
+        return Requirement::Admin;
+    }
+    if path.starts_with("/api/") {
+        if write || include_deleted {
+            return Requirement::Editor;
+        }
+        return Requirement::Public;
+    }
+    Requirement::Public
+}
+
+impl Requirement {
+    /// Logbook writes are personal, not editor: any logged-in user
+    /// keeps their own log even with read-level access. Repeater
+    /// writes stay editor (shared user-layer reference data).
+    fn max_personal_for_log(self, path: &str) -> Requirement {
+        if path.starts_with("/api/log") {
+            Requirement::Personal
+        } else {
+            self
+        }
+    }
+}
+
+pub fn authorize(req: Requirement, user: Option<&CurrentUser>) -> Result<(), StatusCode> {
+    match req {
+        Requirement::Public => Ok(()),
+        Requirement::Personal => match user {
+            None => Err(StatusCode::UNAUTHORIZED),
+            Some(u) if u.can_use_personal() => Ok(()),
+            Some(_) => Err(StatusCode::FORBIDDEN),
+        },
+        Requirement::Editor => match user {
+            None => Err(StatusCode::UNAUTHORIZED),
+            Some(u) if u.can_edit() => Ok(()),
+            Some(_) => Err(StatusCode::FORBIDDEN),
+        },
+        Requirement::Admin => match user {
+            None => Err(StatusCode::UNAUTHORIZED),
+            Some(u) if u.is_admin() => Ok(()),
+            Some(_) => Err(StatusCode::FORBIDDEN),
+        },
+    }
+}
+
+// ---------- sessions ----------
+
+async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(CurrentUser, String)> {
+    let token = cookie_value(headers, SESSION_COOKIE)?;
+    let row: Option<(String, String, String, Option<String>, String, String, String, i64)> =
+        sqlx::query_as(
+            "SELECT s.sub, u.username, u.display_name, u.picture, u.colour, u.roles_json, \
+             s.csrf_hash, s.expires_at FROM sessions s JOIN app_users u ON u.sub = s.sub \
+             WHERE s.token_hash = ?",
+        )
+        .bind(hash_token(&token))
+        .fetch_optional(&state.pool)
+        .await
+        .ok()?;
+    let (sub, username, display_name, picture, colour, roles_json, csrf_hash, expires_at) = row?;
+    if expires_at <= now() {
+        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(hash_token(&token))
+            .execute(&state.pool)
+            .await;
+        return None;
+    }
+    let _ = sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+        .bind(now())
+        .bind(hash_token(&token))
+        .execute(&state.pool)
+        .await;
+    Some((
+        CurrentUser {
+            sub,
+            username,
+            display_name,
+            picture,
+            colour,
+            roles: serde_json::from_str(&roles_json).unwrap_or_default(),
+        },
+        csrf_hash,
+    ))
+}
+
+pub async fn auth_middleware(
+    State(state): State<AuthState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if state.config.mode == AuthMode::Standalone {
+        req.extensions_mut().insert(CurrentUser::local());
+        return next.run(req).await;
+    }
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().map(|s| s.to_string());
+    let resolved = resolve_session(&state, req.headers()).await;
+    let user = resolved.as_ref().map(|(u, _)| u.clone());
+
+    let requirement = classify(&method, &path, query.as_deref());
+    if let Err(status) = authorize(requirement, user.as_ref()) {
+        let msg = if status == StatusCode::UNAUTHORIZED {
+            "login required"
+        } else {
+            "insufficient role"
+        };
+        return (status, Json(serde_json::json!({ "error": msg }))).into_response();
+    }
+    // CSRF: cookie sessions are ambient authority, so mutating API
+    // calls must echo the csrf cookie in a header (double-submit),
+    // bound to the session row's hash.
+    let write = !matches!(method, Method::GET | Method::HEAD);
+    if write && path.starts_with("/api/") {
+        if let Some((_, csrf_hash)) = &resolved {
+            let header_token = req
+                .headers()
+                .get("x-csrf-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let cookie_token = cookie_value(req.headers(), CSRF_COOKIE).unwrap_or_default();
+            if header_token.is_empty()
+                || header_token != cookie_token
+                || hash_token(header_token) != *csrf_hash
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "csrf check failed" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    if let Some(u) = user {
+        req.extensions_mut().insert(u);
+    }
+    next.run(req).await
+}
+
+// ---------- OIDC ----------
+
+async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> {
+    if !force {
+        if let Some(d) = state.discovery.read().await.clone() {
+            return Ok(d);
+        }
+    }
+    let url = format!(
+        "{}/.well-known/openid-configuration",
+        state.config.issuer_url
+    );
+    let text = reqwest::get(&url).await?.error_for_status()?.text().await?;
+    let mut disc: Discovery = serde_json::from_str(&text)?;
+    anyhow::ensure!(
+        disc.issuer.trim_end_matches('/') == state.config.issuer_url,
+        "discovery issuer mismatch"
+    );
+    let jwks_text = reqwest::get(&disc.jwks_uri)
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    disc.jwks = serde_json::from_str(&jwks_text)?;
+    *state.discovery.write().await = Some(disc.clone());
+    Ok(disc)
+}
+
+// iss/aud/exp/nonce already verified in verify_id_token; kept in
+// the struct so the claim shape is documented in one place.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct Claims {
+    iss: String,
+    sub: String,
+    aud: String,
+    exp: i64,
+    #[serde(default)]
+    nonce: Option<String>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+    #[serde(default)]
+    colour: Option<String>,
+    #[serde(default)]
+    roles: Vec<String>,
+}
+
+/// Verify an EdDSA ID token against a JWKS document. Pure function:
+/// the test suite signs with a throwaway keypair and checks every
+/// rejection path (bad signature, aud, exp, nonce, alg confusion).
+pub fn verify_id_token(
+    token: &str,
+    jwks: &serde_json::Value,
+    issuer: &str,
+    audience: &str,
+    nonce: &str,
+    at: i64,
+) -> anyhow::Result<serde_json::Value> {
+    let parts: Vec<&str> = token.split('.').collect();
+    anyhow::ensure!(parts.len() == 3, "malformed JWT");
+    let header: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0])?)?;
+    anyhow::ensure!(header["alg"] == "EdDSA", "unexpected alg");
+    let kid = header["kid"].as_str().unwrap_or("");
+    let key = jwks["keys"]
+        .as_array()
+        .and_then(|keys| keys.iter().find(|k| k["kid"].as_str() == Some(kid)))
+        .ok_or_else(|| anyhow::anyhow!("unknown kid"))?;
+    anyhow::ensure!(key["kty"] == "OKP" && key["crv"] == "Ed25519", "unexpected key type");
+    let x = key["x"].as_str().ok_or_else(|| anyhow::anyhow!("key has no x"))?;
+    let key_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(x)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bad key length"))?;
+    let verifying = VerifyingKey::from_bytes(&key_bytes)?;
+    let sig_bytes: [u8; 64] = URL_SAFE_NO_PAD
+        .decode(parts[2])?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bad signature length"))?;
+    verifying.verify_strict(
+        format!("{}.{}", parts[0], parts[1]).as_bytes(),
+        &Signature::from_bytes(&sig_bytes),
+    )?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1])?)?;
+    anyhow::ensure!(
+        claims["iss"].as_str().map(|s| s.trim_end_matches('/')) == Some(issuer),
+        "issuer mismatch"
+    );
+    anyhow::ensure!(claims["aud"].as_str() == Some(audience), "audience mismatch");
+    anyhow::ensure!(claims["exp"].as_i64().unwrap_or(0) > at, "token expired");
+    anyhow::ensure!(claims["nonce"].as_str() == Some(nonce), "nonce mismatch");
+    anyhow::ensure!(claims["sub"].as_str().is_some_and(|s| !s.is_empty()), "no subject");
+    Ok(claims)
+}
+
+fn html_error(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::response::Html(format!(
+            "<!doctype html><html><head><meta charset=utf-8><title>Login failed</title></head>\
+             <body style=\"font-family:system-ui;background:#0b0f16;color:#e2e8f0;padding:3rem\">\
+             <h1>Login failed</h1><p>{message}</p><p><a href=\"/\" style=\"color:#22d3ee\">Back to Bandscope</a></p></body></html>"
+        )),
+    )
+        .into_response()
+}
+
+async fn login(State(state): State<AuthState>) -> Response {
+    if state.config.mode == AuthMode::Standalone {
+        return Redirect::to("/").into_response();
+    }
+    let disc = match discovery(&state, false).await {
+        Ok(d) => d,
+        Err(e) => return html_error(&format!("Cannot reach Janus: {e}")),
+    };
+    let flow_state = random_token();
+    let nonce = random_token();
+    let verifier = random_token();
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let t = now();
+    let _ = sqlx::query("DELETE FROM auth_flows WHERE expires_at <= ?")
+        .bind(t)
+        .execute(&state.pool)
+        .await;
+    if let Err(e) = sqlx::query(
+        "INSERT INTO auth_flows (state_hash, nonce, code_verifier, created_at, expires_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(hash_token(&flow_state))
+    .bind(&nonce)
+    .bind(&verifier)
+    .bind(t)
+    .bind(t + FLOW_TTL_SECS)
+    .execute(&state.pool)
+    .await
+    {
+        return html_error(&format!("Could not start login: {e}"));
+    }
+    let url = format!(
+        "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}\
+         &code_challenge={}&code_challenge_method=S256",
+        disc.authorization_endpoint,
+        pct(&state.config.client_id),
+        pct(&state.config.redirect_uri()),
+        pct("openid profile email"),
+        pct(&flow_state),
+        pct(&nonce),
+        pct(&challenge),
+    );
+    Redirect::to(&url).into_response()
+}
+
+async fn callback(
+    State(state): State<AuthState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if state.config.mode == AuthMode::Standalone {
+        return Redirect::to("/").into_response();
+    }
+    if let Some(err) = params.get("error") {
+        return html_error(&format!("Janus refused the login ({err})."));
+    }
+    let (Some(code), Some(flow_state)) = (params.get("code"), params.get("state")) else {
+        return html_error("Missing code or state.");
+    };
+    // Single-use flow row: delete as we read it.
+    let flow: Option<(String, String, i64)> = sqlx::query_as(
+        "DELETE FROM auth_flows WHERE state_hash = ? RETURNING nonce, code_verifier, expires_at",
+    )
+    .bind(hash_token(flow_state))
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    let Some((nonce, verifier, expires_at)) = flow else {
+        return html_error("Login session expired or already used. Try again.");
+    };
+    if expires_at <= now() {
+        return html_error("Login session expired. Try again.");
+    }
+    let disc = match discovery(&state, false).await {
+        Ok(d) => d,
+        Err(e) => return html_error(&format!("Cannot reach Janus: {e}")),
+    };
+    // Code exchange, server to server, client secret as Basic auth —
+    // the pre-shared app key proving this really is Bandscope.
+    let body = format!(
+        "grant_type=authorization_code&code={}&redirect_uri={}&code_verifier={}",
+        pct(code),
+        pct(&state.config.redirect_uri()),
+        pct(&verifier),
+    );
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!(
+        "{}:{}",
+        state.config.client_id, state.config.client_secret
+    ));
+    let token_resp = reqwest::Client::new()
+        .post(&disc.token_endpoint)
+        .header(header::AUTHORIZATION, format!("Basic {basic}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await;
+    let token_json: serde_json::Value = match token_resp {
+        Ok(r) if r.status().is_success() => match r.text().await {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => return html_error(&format!("Bad token response: {e}")),
+            },
+            Err(e) => return html_error(&format!("Bad token response: {e}")),
+        },
+        Ok(r) => {
+            let status = r.status();
+            let text = r.text().await.unwrap_or_default();
+            return html_error(&format!("Token exchange failed ({status}): {text}"));
+        }
+        Err(e) => return html_error(&format!("Cannot reach Janus token endpoint: {e}")),
+    };
+    let Some(id_token) = token_json["id_token"].as_str() else {
+        return html_error("Token response had no id_token.");
+    };
+    // Verify; on unknown kid refetch JWKS once (key rotation).
+    let claims = match verify_id_token(
+        id_token,
+        &disc.jwks,
+        &state.config.issuer_url,
+        &state.config.client_id,
+        &nonce,
+        now(),
+    ) {
+        Ok(c) => c,
+        Err(first) => match discovery(&state, true).await {
+            Ok(fresh) => match verify_id_token(
+                id_token,
+                &fresh.jwks,
+                &state.config.issuer_url,
+                &state.config.client_id,
+                &nonce,
+                now(),
+            ) {
+                Ok(c) => c,
+                Err(_) => return html_error(&format!("ID token rejected: {first}")),
+            },
+            Err(_) => return html_error(&format!("ID token rejected: {first}")),
+        },
+    };
+    let claims: Claims = match serde_json::from_value(claims) {
+        Ok(c) => c,
+        Err(e) => return html_error(&format!("Unusable claims: {e}")),
+    };
+    let username = claims.preferred_username.clone().unwrap_or_default();
+    let display_name = claims
+        .name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| username.clone());
+    let colour = claims.colour.clone().unwrap_or_else(|| "#22d3ee".into());
+    let t = now();
+    let upsert = sqlx::query(
+        "INSERT INTO app_users (sub, username, display_name, picture, colour, roles_json, \
+         first_seen_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(sub) DO UPDATE SET username = excluded.username, \
+           display_name = excluded.display_name, picture = excluded.picture, \
+           colour = excluded.colour, roles_json = excluded.roles_json, \
+           last_login_at = excluded.last_login_at",
+    )
+    .bind(&claims.sub)
+    .bind(&username)
+    .bind(&display_name)
+    .bind(&claims.picture)
+    .bind(&colour)
+    .bind(serde_json::json!(claims.roles).to_string())
+    .bind(t)
+    .bind(t)
+    .execute(&state.pool)
+    .await;
+    if let Err(e) = upsert {
+        return html_error(&format!("Could not record user: {e}"));
+    }
+    // Claim path: pre-Janus logbook entries belong to 'local'. The
+    // first admin to log in adopts them; after that none remain.
+    if claims.roles.iter().any(|r| r == "admin") {
+        let claimed = sqlx::query(
+            "UPDATE log_entries SET owner_sub = ? WHERE owner_sub = ?",
+        )
+        .bind(&claims.sub)
+        .bind(LOCAL_SUB)
+        .execute(&state.pool)
+        .await;
+        if let Ok(r) = claimed {
+            if r.rows_affected() > 0 {
+                println!(
+                    "auth: admin {} claimed {} pre-Janus logbook entries",
+                    username,
+                    r.rows_affected()
+                );
+            }
+        }
+    }
+    let session_token = random_token();
+    let csrf_token = random_token();
+    if let Err(e) = sqlx::query(
+        "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, last_seen_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(hash_token(&session_token))
+    .bind(&claims.sub)
+    .bind(hash_token(&csrf_token))
+    .bind(t)
+    .bind(t + SESSION_TTL_SECS)
+    .bind(t)
+    .execute(&state.pool)
+    .await
+    {
+        return html_error(&format!("Could not create session: {e}"));
+    }
+    let mut resp = Redirect::to("/").into_response();
+    let h = resp.headers_mut();
+    h.append(
+        header::SET_COOKIE,
+        set_cookie(SESSION_COOKIE, &session_token, true, state.config.cookie_secure, SESSION_TTL_SECS)
+            .parse()
+            .unwrap(),
+    );
+    h.append(
+        header::SET_COOKIE,
+        set_cookie(CSRF_COOKIE, &csrf_token, false, state.config.cookie_secure, SESSION_TTL_SECS)
+            .parse()
+            .unwrap(),
+    );
+    resp
+}
+
+async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Response {
+    if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
+        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(hash_token(&token))
+            .execute(&state.pool)
+            .await;
+    }
+    // End the Janus central session too, landing back here via the
+    // registered post-logout redirect.
+    let target = if state.config.mode == AuthMode::Janus {
+        match discovery(&state, false).await {
+            Ok(disc) => {
+                let end = disc
+                    .end_session_endpoint
+                    .unwrap_or_else(|| format!("{}/logout", state.config.issuer_url));
+                format!(
+                    "{}?post_logout_redirect_uri={}",
+                    end,
+                    pct(&format!("{}/", state.config.public_url))
+                )
+            }
+            Err(_) => "/".to_string(),
+        }
+    } else {
+        "/".to_string()
+    };
+    let mut resp = Json(serde_json::json!({ "ok": true, "redirect": target })).into_response();
+    let h = resp.headers_mut();
+    h.append(
+        header::SET_COOKIE,
+        set_cookie(SESSION_COOKIE, "", true, state.config.cookie_secure, 0)
+            .parse()
+            .unwrap(),
+    );
+    h.append(
+        header::SET_COOKIE,
+        set_cookie(CSRF_COOKIE, "", false, state.config.cookie_secure, 0)
+            .parse()
+            .unwrap(),
+    );
+    resp
+}
+
+async fn me(
+    State(state): State<AuthState>,
+    req: Request,
+) -> Json<serde_json::Value> {
+    let user = req.extensions().get::<CurrentUser>().cloned();
+    Json(serde_json::json!({
+        "mode": if state.config.mode == AuthMode::Janus { "janus" } else { "standalone" },
+        "issuer_url": if state.config.mode == AuthMode::Janus {
+            serde_json::Value::String(state.config.issuer_url.clone())
+        } else {
+            serde_json::Value::Null
+        },
+        "user": user,
+    }))
+}
+
+pub fn auth_routes() -> Router<AuthState> {
+    Router::new()
+        .route("/auth/login", get(login))
+        .route("/auth/callback", get(callback))
+        .route("/auth/logout", post(logout))
+        .route("/api/me", get(me))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn user(roles: &[&str]) -> CurrentUser {
+        CurrentUser {
+            sub: "sub-1".into(),
+            username: "u".into(),
+            display_name: "U".into(),
+            picture: None,
+            colour: "#fff".into(),
+            roles: roles.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn classify_public_gated_split() {
+        let g = Method::GET;
+        let p = Method::POST;
+        assert_eq!(classify(&g, "/api/allocations", None), Requirement::Public);
+        assert_eq!(classify(&g, "/api/glossary", None), Requirement::Public);
+        assert_eq!(
+            classify(&g, "/api/glossary", Some("include_deleted=1")),
+            Requirement::Editor
+        );
+        assert_eq!(classify(&p, "/api/glossary", None), Requirement::Editor);
+        assert_eq!(classify(&g, "/api/log", None), Requirement::Personal);
+        assert_eq!(classify(&p, "/api/log", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/repeaters", None), Requirement::Personal);
+        assert_eq!(classify(&p, "/api/repeaters/import", None), Requirement::Editor);
+        assert_eq!(classify(&g, "/api/settings/home", None), Requirement::Personal);
+        assert_eq!(
+            classify(&Method::PUT, "/api/settings/home", None),
+            Requirement::Admin
+        );
+        assert_eq!(classify(&p, "/api/settings/reset", None), Requirement::Admin);
+        assert_eq!(classify(&g, "/api/settings/collections", None), Requirement::Admin);
+        assert_eq!(classify(&g, "/api/me", None), Requirement::Public);
+    }
+
+    #[test]
+    fn authorize_matrix() {
+        let anon: Option<&CurrentUser> = None;
+        let read = user(&["login", "read"]);
+        let edit = user(&["login", "read", "edit"]);
+        let admin = user(&["admin"]);
+        let api_only = user(&["api"]);
+        for req in [Requirement::Personal, Requirement::Editor, Requirement::Admin] {
+            assert_eq!(authorize(req, anon), Err(StatusCode::UNAUTHORIZED));
+        }
+        assert!(authorize(Requirement::Personal, Some(&read)).is_ok());
+        assert_eq!(authorize(Requirement::Editor, Some(&read)), Err(StatusCode::FORBIDDEN));
+        assert_eq!(authorize(Requirement::Admin, Some(&edit)), Err(StatusCode::FORBIDDEN));
+        assert!(authorize(Requirement::Editor, Some(&edit)).is_ok());
+        assert!(authorize(Requirement::Admin, Some(&admin)).is_ok());
+        assert_eq!(
+            authorize(Requirement::Personal, Some(&api_only)),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
+
+    fn sign(key: &SigningKey, kid: &str, claims: serde_json::Value) -> String {
+        let header = URL_SAFE_NO_PAD
+            .encode(serde_json::json!({"alg":"EdDSA","typ":"JWT","kid":kid}).to_string());
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        let signing = format!("{header}.{payload}");
+        let sig = key.sign(signing.as_bytes());
+        format!("{signing}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+    }
+
+    #[test]
+    fn id_token_verification() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let jwks = serde_json::json!({"keys": [{
+            "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA",
+            "x": URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes()),
+        }]});
+        let claims = serde_json::json!({
+            "iss": "https://janus.example", "sub": "abc", "aud": "bandscope",
+            "exp": 2000, "nonce": "n1", "roles": ["admin"],
+        });
+        let token = sign(&key, "k1", claims.clone());
+        assert!(verify_id_token(&token, &jwks, "https://janus.example", "bandscope", "n1", 1000).is_ok());
+        // Wrong audience / nonce / expired.
+        assert!(verify_id_token(&token, &jwks, "https://janus.example", "other", "n1", 1000).is_err());
+        assert!(verify_id_token(&token, &jwks, "https://janus.example", "bandscope", "nope", 1000).is_err());
+        assert!(verify_id_token(&token, &jwks, "https://janus.example", "bandscope", "n1", 3000).is_err());
+        // Tampered payload.
+        let mut parts: Vec<&str> = token.split('.').collect();
+        let forged = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({"iss":"https://janus.example","sub":"abc","aud":"bandscope","exp":2000,"nonce":"n1","roles":["admin","super"]}).to_string(),
+        );
+        parts[1] = &forged;
+        assert!(verify_id_token(&parts.join("."), &jwks, "https://janus.example", "bandscope", "n1", 1000).is_err());
+        // Unknown kid.
+        let token2 = sign(&key, "k2", claims);
+        assert!(verify_id_token(&token2, &jwks, "https://janus.example", "bandscope", "n1", 1000).is_err());
+    }
+}

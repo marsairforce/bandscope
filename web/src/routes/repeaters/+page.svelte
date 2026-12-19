@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import {
 		fetchHome,
@@ -147,6 +148,12 @@
 	}
 </script>
 
+{#if auth.loaded && isJanus() && !currentUser()}
+	<h1>Login required</h1>
+	<p class="muted">Repeaters are part of the personal layer — log in with Janus to view them.</p>
+	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+{:else}
+
 <h1>Repeaters</h1>
 <p class="muted">
 	2 m / 70 cm <a href="/glossary#repeater">repeaters</a> are horribly local, so this list is
@@ -293,6 +300,8 @@
 		{#if visible.length === 0}<p class="muted">Nothing matches those filters.</p>{/if}
 	{/if}
 </section>
+
+{/if}
 
 <style>
 	.toolbar {

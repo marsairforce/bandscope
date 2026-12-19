@@ -9,6 +9,17 @@ services:
     environment:
       DATABASE_URL: sqlite:///app/db/bandscope.db?mode=rwc
       DATA_DIR: /app/data
+      # standalone (default) or janus — see README "Authentication".
+      # In janus mode the api container must reach Janus at
+      # JANUS_ISSUER_URL server-to-server (discovery/token/JWKS);
+      # if Janus runs on the host, use host.docker.internal and
+      # make sure ISSUER_URL in Janus matches what browsers see.
+      AUTH_MODE: ${AUTH_MODE:-standalone}
+      JANUS_ISSUER_URL: ${JANUS_ISSUER_URL:-}
+      JANUS_CLIENT_ID: ${JANUS_CLIENT_ID:-bandscope}
+      JANUS_CLIENT_SECRET: ${JANUS_CLIENT_SECRET:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
     volumes:
       - db:/app/db
       - data:/app/data

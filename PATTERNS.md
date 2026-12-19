@@ -311,3 +311,39 @@ section, Good-now/Day/Night band filters, migration 012 ratings,
 **Divergence.** No VOACAP-style path prediction: ratings + indices +
 greyline teach the rhythm without pretending to model a path. A-index
 is a rolling 24 h mean of NOAA a-running values, labelled as such.
+
+## 2026-12-19 — Janus indoctrination: standalone mode + public read, gated write
+
+**Pattern.** A fleet app that can run alone keeps doing so:
+`AUTH_MODE=standalone|janus`, standalone is the default and is
+exactly the single-user app (implicit local admin, free-for-all
+editing + logbook). Janus mode: reference data public-read,
+personal layer login-only, writes role-gated (`read` = own logbook
++ personal read, `edit` = reference edits, `admin` = Settings/home),
+logbook partitioned by owner `sub`, pre-Janus `local` entries
+claimed by the first admin login. Authorization is one middleware
+classifying (method, path) -> requirement and inserting a
+`CurrentUser` extension; handlers keep their `State<SqlitePool>`
+shape. Local hashed sessions + double-submit CSRF, same as Janus —
+second copy, deliberately; extract on the third.
+
+**Where used.** Bandscope `feat/janus-auth` (first consumer).
+Periodic Lab copies this shape next.
+
+**Divergence.** Janus itself has no standalone mode (it *is* the
+identity server) and no public read. Bandscope home-location GET is
+any-granted-user (guide/repeaters derive from it), writes admin-only.
+
+## 2026-12-19 — Fleet user chip: consistent button, identity deep-links to Janus
+
+**Pattern.** Every fleet app gets the same user-chip pull-down
+top-right as Janus: avatar/name/chevron, keyboard accessible
+(Escape closes + refocuses, outside click and navigation close).
+Menu = app-local items first (Bandscope: My logbook), then identity
+items deep-linking to Janus (`{issuer}/profile`,
+`{issuer}/profile#api-keys`, `{issuer}/sessions`), divider, Log
+out. No app duplicates the profile screen; Janus owns identity.
+
+**Where used.** Janus (origin), Bandscope `feat/janus-auth` (second
+copy). Periodic Lab later copies; widget-bank extraction still
+waits for the pattern to repeat enough to be evidence.

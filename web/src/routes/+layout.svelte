@@ -1,11 +1,16 @@
 <script lang="ts">
 	import '../app.css';
 	import { page } from '$app/state';
+	import { onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
+	import { auth, currentUser, isAdmin, isJanus, loadMe } from '../lib/auth.svelte';
+	import UserChip from '../lib/UserChip.svelte';
+
+	onMount(loadMe);
 
 	let { children }: { children: Snippet } = $props();
 
-	const nav = [
+	const allNav = [
 		{ href: '/', label: 'Spectrum Explorer' },
 		{ href: '/guide', label: 'Shortwave Guide' },
 		{ href: '/bands', label: 'Band Reference' },
@@ -17,6 +22,11 @@
 		{ href: '/logbook', label: 'Station Logbook' },
 		{ href: '/settings', label: 'Settings' }
 	];
+
+	// Settings is admin-only in Janus mode; standalone shows all.
+	const nav = $derived(
+		allNav.filter((item) => item.href !== '/settings' || !isJanus() || isAdmin())
+	);
 
 	function isActive(href: string): boolean {
 		return href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);
@@ -30,7 +40,10 @@
 			<a href={item.href} class:active={isActive(item.href)}>{item.label}</a>
 		{/each}
 	</nav>
-	<a class="btn primary" href="/logbook?new=1">Log Signal</a>
+	{#if !isJanus() || currentUser()}
+		<a class="btn primary" href="/logbook?new=1">Log Signal</a>
+	{/if}
+	<UserChip />
 </header>
 
 <main>

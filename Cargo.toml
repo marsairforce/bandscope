@@ -15,3 +15,11 @@ tower-http = { version = "0.6", features = ["cors"] }
 # fetch repeaters only (user-token RepeaterBook export); native roots
 # so corporate/home proxy CAs keep working, as in periodic-lab.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+# Janus OIDC: Ed25519 ID-token verification, PKCE/session hashing.
+ed25519-dalek = "2"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

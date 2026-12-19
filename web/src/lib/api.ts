@@ -348,7 +348,13 @@ export const fetchReferences = (includeDeleted = false) =>
 	getJson<ExternalReference[]>(`/api/references${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchCountries = () => getJson<Country[]>('/api/countries');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
-export const fetchHome = () => getJson<HomeLocation | null>('/api/settings/home');
+export async function fetchHome(): Promise<HomeLocation | null> {
+	// Home coordinates are never public: anonymous (Janus mode)
+	// gets 401 and the public guide falls back to an estimate.
+	const res = await fetch('/api/settings/home');
+	if (!res.ok) return null;
+	return (await res.json()) as HomeLocation | null;
+}
 export const fetchRepeaters = (includeDeleted = false) =>
 	getJson<Repeater[]>(`/api/repeaters${includeDeleted ? '?include_deleted=1' : ''}`);
 
@@ -360,10 +366,15 @@ export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<Lo
 	return getJson<LogEntry[]>(`/api/log${suffix}`);
 }
 
+function csrfHeader(): Record<string, string> {
+	const match = document.cookie.match(/(?:^|;\s*)bandscope_csrf=([^;]*)/);
+	return match ? { 'x-csrf-token': decodeURIComponent(match[1]) } : {};
+}
+
 async function sendJson<T>(url: string, method: string, body?: unknown): Promise<T> {
 	const res = await fetch(url, {
 		method,
-		headers: { 'content-type': 'application/json' },
+		headers: { 'content-type': 'application/json', ...csrfHeader() },
 		body: body === undefined ? undefined : JSON.stringify(body)
 	});
 	if (!res.ok) {
