@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { auth, currentUser, isJanus } from '../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
@@ -104,6 +104,8 @@
 	}
 
 	onMount(async () => {
+		await ensureAuth();
+		if (!canUsePersonal()) return; // login wall renders instead
 		if (page.url.searchParams.get('new')) showForm = true;
 		const requested = page.url.searchParams.get('scope');
 		if (requested && requested !== 'personal') scope = requested;

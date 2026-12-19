@@ -1,3 +1,5 @@
+import { canUsePersonal, ensureAuth } from './auth.svelte';
+
 export type Lane = 'amateur' | 'broadcast' | 'aviation_marine' | 'time_space' | 'utility';
 
 export interface Allocation {
@@ -334,10 +336,29 @@ export function laneLabel(lane: Lane): string {
 	return LANES.find((l) => l.id === lane)?.label ?? lane;
 }
 
+export class ApiError extends Error {
+	constructor(
+		public status: number,
+		message: string
+	) {
+		super(message);
+	}
+}
+
 async function getJson<T>(url: string): Promise<T> {
 	const res = await fetch(url);
-	if (!res.ok) throw new Error(`${url}: ${res.status} ${await res.text()}`);
+	if (!res.ok) throw new ApiError(res.status, `${url}: ${res.status} ${await res.text()}`);
 	return (await res.json()) as T;
+}
+
+/** Banner text for a failed page load. A 401/403 means the
+ * backend is up and correctly refusing — never claim it is down. */
+export function loadErrorMessage(e: unknown): string {
+	if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+		return 'That data needs a login — sign in with Janus to see it.';
+	}
+	const detail = e instanceof Error ? e.message : String(e);
+	return `Could not load from the API: ${detail}. Is the backend running?`;
 }
 
 export const fetchAllocations = () => getJson<Allocation[]>('/api/allocations');
@@ -358,14 +379,26 @@ export const fetchReferences = (includeDeleted = false) =>
 export const fetchCountries = () => getJson<Country[]>('/api/countries');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
 export async function fetchHome(): Promise<HomeLocation | null> {
-	// Home coordinates are never public: anonymous (Janus mode)
-	// gets 401 and the public guide falls back to an estimate.
+	// Home coordinates are never public. Anonymous public pages
+	// skip the request entirely (no 401 noise) and fall back to
+	// an estimate; logged-in users get the real location.
+	await ensureAuth();
+	if (!canUsePersonal()) return null;
 	const res = await fetch('/api/settings/home');
 	if (!res.ok) return null;
 	return (await res.json()) as HomeLocation | null;
 }
 export const fetchRepeaters = (includeDeleted = false) =>
 	getJson<Repeater[]>(`/api/repeaters${includeDeleted ? '?include_deleted=1' : ''}`);
+
+/** Personal logbook for public pages (explorer markers, regions
+ * pins): empty for anonymous Janus visitors instead of a 401.
+ * The logbook page itself uses fetchLog and shows a login wall. */
+export async function fetchPersonalLog(): Promise<LogEntry[]> {
+	await ensureAuth();
+	if (!canUsePersonal()) return [];
+	return fetchLog();
+}
 
 export function fetchLog(params: { q?: string; mode?: string } = {}): Promise<LogEntry[]> {
 	const qs = new URLSearchParams();

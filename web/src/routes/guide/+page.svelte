@@ -3,6 +3,7 @@
 	import {
 		NOTABLE_CATEGORIES,
 		fetchHome,
+		loadErrorMessage,
 		fetchNotable,
 		fetchPropagation,
 		fetchReferences,
@@ -57,7 +58,7 @@
 				]);
 				await refreshSolar();
 			} catch (e) {
-				loadError = e instanceof Error ? e.message : String(e);
+				loadError = loadErrorMessage(e);
 			}
 		})();
 		// Space weather + links load independently: slow/offline NOAA
@@ -185,7 +186,7 @@
 </p>
 
 {#if loadError}
-	<p class="error">Could not load guide data from the API: {loadError}. Is the backend running on :3000?</p>
+	<p class="error">{loadError}</p>
 {/if}
 
 

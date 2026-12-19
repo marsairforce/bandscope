@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import {
 		fetchCountries,
-		fetchLog,
+		fetchPersonalLog,
 		fetchNotable,
 		fetchReferences,
 		type Country,
@@ -239,7 +239,7 @@
 			[references, notable, entries, countries] = await Promise.all([
 				fetchReferences(),
 				fetchNotable(),
-				fetchLog(),
+				fetchPersonalLog(),
 				fetchCountries()
 			]);
 		} catch (e) {

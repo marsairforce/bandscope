@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import {
 		GLOSSARY_CATEGORIES,
@@ -307,6 +307,10 @@
 	}
 
 	onMount(async () => {
+		// Settings data is admin-only: anonymous and non-admin
+		// visitors get the login wall, not a pile of 401s.
+		await ensureAuth();
+		if (!isAdmin()) return;
 		try {
 			await refresh();
 		} catch (e) {

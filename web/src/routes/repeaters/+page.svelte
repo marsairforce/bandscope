@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import {
 		fetchHome,
@@ -31,6 +31,8 @@
 	}
 
 	onMount(async () => {
+		await ensureAuth();
+		if (!canUsePersonal()) return;
 		try {
 			await refresh();
 		} catch (e) {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { auth, currentUser, isJanus } from '../../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../../lib/auth.svelte';
 	import {
 		addClubMember,
 		decideJoinRequest,
@@ -57,7 +57,11 @@
 		}
 	}
 
-	onMount(load);
+	onMount(async () => {
+		await ensureAuth();
+		if (!isJanus() || !canUsePersonal()) return;
+		await load();
+	});
 
 	async function run(action: () => Promise<ClubDetail | void>, done?: string) {
 		busy = true;

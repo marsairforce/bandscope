@@ -3301,6 +3301,31 @@ mod tests {
         assert!(body.contains("standalone"), "{body}");
     }
 
+    /// Anonymous public read must be clean: public pages fetch
+    /// personal data only through the auth-gated helpers, never
+    /// /api/log directly (Travis screenshot 2026-12-19: red 401
+    /// banner on the Spectrum Explorer home page). Personal
+    /// pages wait for auth state before fetching.
+    #[test]
+    fn public_pages_do_not_fetch_personal_data_anonymously() {
+        let home = include_str!("../web/src/routes/+page.svelte");
+        let regions = include_str!("../web/src/routes/regions/+page.svelte");
+        for (name, page) in [("home", home), ("regions", regions)] {
+            assert!(page.contains("fetchPersonalLog()"), "{name} must use gated log fetch");
+            assert!(!page.contains("fetchLog("), "{name} must not fetch /api/log directly");
+        }
+        let api = include_str!("../web/src/lib/api.ts");
+        assert!(api.contains("canUsePersonal()"), "gated helpers check personal access");
+        for (name, page) in [
+            ("settings", include_str!("../web/src/routes/settings/+page.svelte")),
+            ("repeaters", include_str!("../web/src/routes/repeaters/+page.svelte")),
+            ("logbook", include_str!("../web/src/routes/logbook/+page.svelte")),
+            ("clubs", include_str!("../web/src/routes/clubs/+page.svelte")),
+        ] {
+            assert!(page.contains("ensureAuth()"), "{name} waits for auth before fetching");
+        }
+    }
+
     #[test]
     fn nginx_proxies_every_backend_route_prefix() {
         let main = include_str!("main.rs");

@@ -3,8 +3,9 @@
 	import {
 		LANES,
 		fetchAllocations,
-		fetchLog,
+		fetchPersonalLog,
 		fetchReceivers,
+		loadErrorMessage,
 		laneColor,
 		laneLabel,
 		type Allocation,
@@ -14,6 +15,7 @@
 	import { ITU_STRIP, fmtDateTime, fmtFreq, fmtVfo, ituDesignation, wavelength } from '../lib/format';
 	import { parseExplorerLink, windowAround } from '../lib/deeplink';
 	import LogForm from '../lib/LogForm.svelte';
+	import { auth, canUsePersonal, isJanus } from '../lib/auth.svelte';
 
 	const MIN_LOG = Math.log10(3);
 	const MAX_LOG = Math.log10(3e9);
@@ -86,13 +88,13 @@
 			[allocations, receivers, logEntries] = await Promise.all([
 				fetchAllocations(),
 				fetchReceivers(),
-				fetchLog()
+				fetchPersonalLog()
 			]);
 			if (receivers.length && !receivers.some((r) => r.name === receiverName)) {
 				receiverName = receivers[0].name;
 			}
 		} catch (e) {
-			loadError = e instanceof Error ? e.message : String(e);
+			loadError = loadErrorMessage(e);
 		}
 	});
 
@@ -222,7 +224,7 @@
 </script>
 
 {#if loadError}
-	<p class="error">Could not load from the API: {loadError}. Is the backend running on :3000?</p>
+	<p class="error">{loadError}</p>
 {/if}
 
 <section class="panel vfo-panel">
@@ -270,7 +272,11 @@
 				{#each receivers as r (r.name)}<option value={r.name}>{r.name}</option>{/each}
 			</select>
 		</div>
-		<button class="primary" onclick={() => (showLogForm = !showLogForm)}>+ Log VFO Signal</button>
+		{#if auth.loaded && isJanus() && !canUsePersonal()}
+				<a class="btn primary" href="/auth/login">Log in to log signals</a>
+			{:else}
+				<button class="primary" onclick={() => (showLogForm = !showLogForm)}>+ Log VFO Signal</button>
+			{/if}
 	</div>
 </section>
 
@@ -473,7 +479,12 @@
 
 	<section class="panel recent">
 		<h2>Recent logbook activity</h2>
-		{#if logEntries.length === 0}
+		{#if auth.loaded && isJanus() && !canUsePersonal()}
+			<p class="muted">
+				Your logbook is personal. <a href="/auth/login">Log in with Janus</a> to see your logged
+				signals here and on the spectrum.
+			</p>
+		{:else if logEntries.length === 0}
 			<p class="muted">
 				Nothing logged yet. Tune to something you can hear and press
 				<strong>+ Log VFO Signal</strong>.

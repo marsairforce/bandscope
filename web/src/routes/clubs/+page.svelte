@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { auth, canEdit, currentUser, isJanus } from '../../lib/auth.svelte';
+	import { auth, canEdit, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../lib/auth.svelte';
 	import { createClub, fetchClubs, type ClubSummary } from '../../lib/api';
 
 	let clubs = $state<ClubSummary[]>([]);
@@ -22,7 +22,14 @@
 		loaded = true;
 	}
 
-	onMount(load);
+	onMount(async () => {
+		await ensureAuth();
+		if (!isJanus() || !canUsePersonal()) {
+			loaded = true;
+			return;
+		}
+		await load();
+	});
 
 	async function submitCreate(event: SubmitEvent) {
 		event.preventDefault();
