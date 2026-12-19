@@ -20,6 +20,8 @@ use std::net::SocketAddr;
 use tower_http::cors::CorsLayer;
 
 mod auth;
+mod clubs;
+mod logbook_api;
 mod overlay;
 mod propagation;
 
@@ -272,41 +274,46 @@ struct SettingsAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
-struct LogEntry {
-    id: i64,
-    heard_at: String,
-    freq_hz: f64,
-    mode: String,
-    station: String,
-    rst: String,
-    receiver: String,
-    antenna: String,
-    notes: String,
+pub(crate) struct LogEntry {
+    pub(crate) id: i64,
+    pub(crate) heard_at: String,
+    pub(crate) freq_hz: f64,
+    pub(crate) mode: String,
+    pub(crate) station: String,
+    pub(crate) rst: String,
+    pub(crate) receiver: String,
+    pub(crate) antenna: String,
+    pub(crate) notes: String,
     /// Where the station is (or where it was heard), WGS84, optional.
-    latitude: Option<f64>,
-    longitude: Option<f64>,
+    pub(crate) latitude: Option<f64>,
+    pub(crate) longitude: Option<f64>,
+    /// Phase B: None = personal entry, Some = club logbook entry.
+    pub(crate) club_id: Option<i64>,
+    /// Who logged it (== owner_sub; kept explicit for club logs,
+    /// where the author is the interesting fact).
+    pub(crate) author_sub: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct LogInput {
-    heard_at: String,
-    freq_hz: f64,
+pub(crate) struct LogInput {
+    pub(crate) heard_at: String,
+    pub(crate) freq_hz: f64,
     #[serde(default)]
-    mode: String,
+    pub(crate) mode: String,
     #[serde(default)]
-    station: String,
+    pub(crate) station: String,
     #[serde(default)]
-    rst: String,
+    pub(crate) rst: String,
     #[serde(default)]
-    receiver: String,
+    pub(crate) receiver: String,
     #[serde(default)]
-    antenna: String,
+    pub(crate) antenna: String,
     #[serde(default)]
-    notes: String,
+    pub(crate) notes: String,
     #[serde(default)]
-    latitude: Option<f64>,
+    pub(crate) latitude: Option<f64>,
     #[serde(default)]
-    longitude: Option<f64>,
+    pub(crate) longitude: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -319,7 +326,7 @@ struct LogQuery {
 
 // ---------- errors ----------
 
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -336,7 +343,7 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 // ---------- handlers ----------
 
@@ -970,7 +977,7 @@ fn validate_coordinates(latitude: Option<f64>, longitude: Option<f64>) -> ApiRes
 }
 
 /// ISO yyyy-mm-dd with a real calendar day (leap years honoured).
-fn valid_iso_date(s: &str) -> bool {
+pub(crate) fn valid_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
@@ -1208,7 +1215,7 @@ async fn clear_home_location(State(pool): State<SqlitePool>) -> ApiResult<Status
 }
 
 /// Centre of a Maidenhead locator (4 or 6 chars), WGS84 degrees.
-fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
+pub(crate) fn grid_to_latlon(grid: &str) -> Option<(f64, f64)> {
     let g: Vec<char> = grid.trim().to_ascii_uppercase().chars().collect();
     if g.len() != 4 && g.len() != 6 {
         return None;
@@ -2068,7 +2075,7 @@ async fn settings_export(
     Ok(Json(serde_json::json!({ "results": results })))
 }
 
-fn validate(input: &LogInput) -> ApiResult<()> {
+pub(crate) fn validate_log_input(input: &LogInput) -> ApiResult<()> {
     if input.heard_at.trim().is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -2084,8 +2091,7 @@ fn validate(input: &LogInput) -> ApiResult<()> {
     validate_coordinates(input.latitude, input.longitude)
 }
 
-const LOG_COLUMNS: &str =
-    "id, heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude";
+pub(crate) const LOG_COLUMNS: &str = "id, heard_at, freq_hz, mode, station, rst, receiver,     antenna, notes, latitude, longitude, club_id, author_sub";
 
 async fn list_log(
     State(pool): State<SqlitePool>,
@@ -2096,7 +2102,7 @@ async fn list_log(
     // (thousands of rows at most) and this keeps the SQL trivially
     // portable to PostgreSQL later.
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? \
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? AND club_id IS NULL \
          ORDER BY heard_at DESC, id DESC"
     ))
     .bind(&user.sub)
@@ -2130,7 +2136,7 @@ async fn get_log(
 ) -> ApiResult<Json<LogEntry>> {
     // Another user's entry is a 404, not a 403: no existence leak.
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ?"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL"
     ))
     .bind(id)
     .bind(&user.sub)
@@ -2144,10 +2150,10 @@ async fn create_log(
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Json(input): Json<LogInput>,
 ) -> ApiResult<(StatusCode, Json<LogEntry>)> {
-    validate(&input)?;
+    validate_log_input(&input)?;
     let id = sqlx::query(
-        "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude, owner_sub) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO log_entries (heard_at, freq_hz, mode, station, rst, receiver, antenna, notes, latitude, longitude, owner_sub, author_sub) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -2160,11 +2166,12 @@ async fn create_log(
     .bind(input.latitude)
     .bind(input.longitude)
     .bind(&user.sub)
+    .bind(&user.sub)
     .execute(&pool)
     .await?
     .last_insert_rowid();
     let row = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ?"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL"
     ))
     .bind(id)
     .bind(&user.sub)
@@ -2179,10 +2186,10 @@ async fn update_log(
     Path(id): Path<i64>,
     Json(input): Json<LogInput>,
 ) -> ApiResult<Json<LogEntry>> {
-    validate(&input)?;
+    validate_log_input(&input)?;
     let result = sqlx::query(
         "UPDATE log_entries SET heard_at = ?, freq_hz = ?, mode = ?, station = ?, rst = ?, \
-         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? WHERE id = ? AND owner_sub = ?",
+         receiver = ?, antenna = ?, notes = ?, latitude = ?, longitude = ? WHERE id = ? AND owner_sub = ? AND club_id IS NULL",
     )
     .bind(&input.heard_at)
     .bind(input.freq_hz)
@@ -2209,7 +2216,7 @@ async fn delete_log(
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let result = sqlx::query("DELETE FROM log_entries WHERE id = ? AND owner_sub = ?")
+    let result = sqlx::query("DELETE FROM log_entries WHERE id = ? AND owner_sub = ? AND club_id IS NULL")
         .bind(id)
         .bind(&user.sub)
         .execute(&pool)
@@ -2225,7 +2232,7 @@ async fn export_csv(
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
 ) -> ApiResult<Response> {
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? ORDER BY heard_at ASC, id ASC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? AND club_id IS NULL ORDER BY heard_at ASC, id ASC"
     ))
     .bind(&user.sub)
     .fetch_all(&pool)
@@ -2248,7 +2255,7 @@ async fn export_adif(
     axum::Extension(user): axum::Extension<auth::CurrentUser>,
 ) -> ApiResult<Response> {
     let rows = sqlx::query_as::<_, LogEntry>(&format!(
-        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? ORDER BY heard_at ASC, id ASC"
+        "SELECT {LOG_COLUMNS} FROM log_entries WHERE owner_sub = ? AND club_id IS NULL ORDER BY heard_at ASC, id ASC"
     ))
     .bind(&user.sub)
     .fetch_all(&pool)
@@ -2276,7 +2283,7 @@ fn csv_field(s: &str) -> String {
     }
 }
 
-fn log_to_csv(rows: &[LogEntry]) -> String {
+pub(crate) fn log_to_csv(rows: &[LogEntry]) -> String {
     let mut out = String::from("id,heard_at,freq_hz,freq_mhz,mode,station,rst,receiver,antenna,notes,latitude,longitude\n");
     for e in rows {
         out.push_str(&format!(
@@ -2340,7 +2347,7 @@ fn maidenhead(latitude: f64, longitude: f64) -> String {
     )
 }
 
-fn log_to_adif(rows: &[LogEntry]) -> String {
+pub(crate) fn log_to_adif(rows: &[LogEntry]) -> String {
     let mut out = String::from(
         "Bandscope logbook export\n<ADIF_VER:5>3.1.0 <PROGRAMID:9>Bandscope <EOH>\n",
     );
@@ -2564,6 +2571,8 @@ fn build_app(pool: SqlitePool, auth_state: auth::AuthState) -> Router {
             get(get_log).put(update_log).delete(delete_log),
         )
         .with_state(pool)
+        .merge(clubs::club_routes().with_state(auth_state.clone()))
+        .merge(logbook_api::logbook_api_routes().with_state(auth_state.clone()))
         .merge(auth::auth_routes().with_state(auth_state.clone()))
         .layer(axum::middleware::from_fn_with_state(
             auth_state,
@@ -2599,6 +2608,8 @@ mod tests {
             notes: "calling CQ, \"loud\"".into(),
             latitude: Some(45.295),
             longitude: Some(-75.758),
+            club_id: None,
+            author_sub: Some("local".into()),
         }
     }
 
@@ -3060,7 +3071,7 @@ mod tests {
     }
     // ----- Janus auth: HTTP authorization matrix -----
 
-    async fn auth_test_app(mode: auth::AuthMode) -> (Router, SqlitePool) {
+    pub(crate) async fn auth_test_app(mode: auth::AuthMode) -> (Router, SqlitePool) {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -3080,7 +3091,7 @@ mod tests {
         (app, pool)
     }
 
-    async fn add_session(pool: &SqlitePool, sub: &str, roles: &[&str]) -> (String, String) {
+    pub(crate) async fn add_session(pool: &SqlitePool, sub: &str, roles: &[&str]) -> (String, String) {
         let t = 1_700_000_000i64;
         sqlx::query(
             "INSERT INTO app_users (sub, username, display_name, colour, roles_json, \
@@ -3113,13 +3124,29 @@ mod tests {
         (token, csrf)
     }
 
-    async fn call(
+    pub(crate) async fn call(
         app: &Router,
         method: &str,
         uri: &str,
         session: Option<&(String, String)>,
         csrf: bool,
         body: Option<serde_json::Value>,
+    ) -> (StatusCode, String) {
+        call_raw(app, method, uri, session, csrf, None, body.map(|b| b.to_string()), true).await
+    }
+
+    /// Full-control test call: extra headers (e.g. Authorization),
+    /// raw body (e.g. ADIF text), optional JSON content type.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn call_raw(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        session: Option<&(String, String)>,
+        csrf: bool,
+        extra_headers: Option<&[(&str, &str)]>,
+        body: Option<String>,
+        json: bool,
     ) -> (StatusCode, String) {
         use tower::ServiceExt;
         let mut builder = axum::http::Request::builder().method(method).uri(uri);
@@ -3132,11 +3159,18 @@ mod tests {
                 builder = builder.header("x-csrf-token", csrf_token);
             }
         }
+        if let Some(headers) = extra_headers {
+            for (k, v) in headers {
+                builder = builder.header(*k, *v);
+            }
+        }
         let req = match body {
-            Some(b) => builder
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(axum::body::Body::from(b.to_string()))
-                .unwrap(),
+            Some(b) => {
+                if json {
+                    builder = builder.header(header::CONTENT_TYPE, "application/json");
+                }
+                builder.body(axum::body::Body::from(b)).unwrap()
+            }
             None => builder.body(axum::body::Body::empty()).unwrap(),
         };
         let resp = app.clone().oneshot(req).await.unwrap();
@@ -3236,9 +3270,11 @@ mod tests {
     fn nginx_proxies_every_backend_route_prefix() {
         let main = include_str!("main.rs");
         let auth = include_str!("auth.rs");
+        let clubs = include_str!("clubs.rs");
+        let logbook_api = include_str!("logbook_api.rs");
         let nginx = include_str!("../docker/nginx.conf");
         let mut prefixes = std::collections::BTreeSet::new();
-        for src in [main, auth] {
+        for src in [main, auth, clubs, logbook_api] {
             for cap in src.match_indices(".route(\"") {
                 let rest = &src[cap.0 + 8..];
                 if let Some(end) = rest.find('"') {
