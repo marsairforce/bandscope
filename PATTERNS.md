@@ -634,3 +634,47 @@ the opposite direction: every container-to-container-via-host hop
 needs the gateway name, never localhost. Sessions stay excluded
 from the backend-wizard copy spec (ephemeral), `janus_sid` and all:
 after a backend migration everyone logs in again and re-links.
+
+## 2026-12-20 — Fleet theme: shared neutrals, per-app accent, per-user choice
+
+**Pattern.** One fleet theme, called *theme* — never "tokens"
+(Travis: a token is an API key). Dark neutrals are shared across
+apps (bg `#0b0f16`, surface `#111826`, surface-2 `#0e1420`, border
+`#1e293b`, text `#e2e8f0`, muted `#94a3b8`) with shared semantic
+colours (success `#34d399`, warn `#fbbf24`, danger `#f87171`);
+each app keeps its own accent (Bandscope cyan `#22d3ee`). Light
+theme is the shared light neutral set (bg `#f5f7fa`, surface
+`#ffffff`, surface-2 `#eef1f5`, border `#d0d7de`, text `#1f2328`,
+muted `#59636e`) with darker accent/semantic variants for contrast
+on white (Bandscope accent `#0891b2`, success `#1a7f37`, warn
+`#9a6700`, danger `#cf222e`). App-local variable names may alias
+the shared ones (Bandscope `--panel`/`--panel-2` =
+`--surface`/`--surface-2`) so existing components converge without
+a rename sweep. Chrome colours go through variables; *data*
+colours (spectrum lanes, map pins/regions, solar ratings) may stay
+hardcoded — they encode meaning, not chrome, and are tuned against
+the dark surface they sit on.
+
+**Choice persistence.** The viewer's light/dark choice is personal
+data with two layers: localStorage (`theme` key, read pre-paint in
+`app.html` so there is no flash) is the cache, and for a granted
+Janus user a per-user server row (`user_preferences`, keyed on
+`sub`, `theme` CHECK `dark|light`) is authoritative — `/api/me`
+reports it and it overrides localStorage on login, toggling
+persists via `PUT /api/me/theme` (Personal requirement: any
+granted user, never editor/admin) and still writes localStorage
+as the pre-login cache. Unset server-side (`null`) keeps the local
+choice until the first toggle writes it. Standalone, anonymous
+and no-access viewers are localStorage-only: standalone never
+calls the endpoint and never applies a stored `local` row over
+localStorage (the endpoint still accepts the implicit local user,
+uniform with `/api/me/home`, but the UI does not use it — in
+standalone the browser is the one user there is). The preference
+row migrates with the backend wizard like other per-user data.
+
+**Where used.** Bandscope `feat/theme-harmonization` 2026-12-20
+(migration 018 both dialects, `lib/theme.svelte.ts` after Periodic
+Lab's reactive-theme shape, header toggle beside the user chip).
+Periodic Lab already had the reactive value + localStorage half;
+the shared neutrals, light set and server preference are the
+harmonization it converges to.

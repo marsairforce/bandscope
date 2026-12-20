@@ -1255,7 +1255,7 @@
 	.settings-nav button.active {
 		background: var(--accent-dark);
 		border-color: var(--accent);
-		color: #a5f3fc;
+		color: var(--accent-soft-text);
 		font-weight: 600;
 	}
 	.settings-content {
@@ -1303,11 +1303,11 @@
 		font-size: 0.78rem;
 	}
 	.badge.dirty {
-		color: #fbbf24;
-		border-color: #92400e;
+		color: var(--warn);
+		border-color: var(--warn);
 	}
 	.badge.clean {
-		color: #34d399;
+		color: var(--success);
 	}
 	.badge.user {
 		color: var(--accent);
@@ -1322,7 +1322,7 @@
 		color: var(--danger);
 	}
 	.notice {
-		color: #34d399;
+		color: var(--success);
 	}
 	.edit-form {
 		display: grid;

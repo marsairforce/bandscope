@@ -5,6 +5,17 @@
 		<link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>Bandscope</title>
+		<script>
+			// Pre-paint theme (lib/theme.svelte.ts): localStorage is
+			// the cache; a Janus user's server preference overrides
+			// it once /api/me loads. Default dark, the fleet default.
+			try {
+				var t = localStorage.getItem('theme');
+				document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
+			} catch (e) {
+				document.documentElement.dataset.theme = 'dark';
+			}
+		</script>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

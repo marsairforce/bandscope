@@ -116,6 +116,6 @@
 		color: var(--danger);
 	}
 	.notice {
-		color: #34d399;
+		color: var(--success);
 	}
 </style>

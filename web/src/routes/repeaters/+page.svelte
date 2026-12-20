@@ -420,8 +420,8 @@
 		opacity: 0.55;
 	}
 	.retired-badge {
-		color: #fbbf24;
-		border: 1px solid #92400e;
+		color: var(--warn);
+		border: 1px solid var(--warn);
 		border-radius: 999px;
 		padding: 0.05rem 0.5rem;
 		font-size: 0.75rem;
@@ -432,6 +432,6 @@
 		color: var(--danger);
 	}
 	.notice {
-		color: #34d399;
+		color: var(--success);
 	}
 </style>

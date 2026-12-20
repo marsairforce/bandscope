@@ -437,6 +437,6 @@
 		width: 100%;
 	}
 	.notice {
-		color: #34d399;
+		color: var(--success);
 	}
 </style>

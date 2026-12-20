@@ -12,6 +12,11 @@ export interface Me {
 	 * not granted a Bandscope role yet (the no-access state). */
 	has_access?: boolean;
 	roles?: string[];
+	/** Per-user theme preference ('dark' | 'light'), null when
+	 * never set server-side. Only applied in Janus mode for a
+	 * granted user — standalone/anonymous theme is localStorage
+	 * (lib/theme.svelte.ts, layout orchestration). */
+	theme?: 'dark' | 'light' | null;
 	user: {
 		sub: string;
 		username: string;
