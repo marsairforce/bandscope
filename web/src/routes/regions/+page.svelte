@@ -1,3 +1,5 @@
+<svelte:head><title>Regions · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';

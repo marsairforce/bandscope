@@ -1,3 +1,5 @@
+<svelte:head><title>Band Reference · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import {

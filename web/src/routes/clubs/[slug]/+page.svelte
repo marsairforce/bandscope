@@ -1,3 +1,5 @@
+<svelte:head><title>{club ? `${club.name} · Clubs · Bandscope` : 'Club · Bandscope'}</title></svelte:head>
+
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';

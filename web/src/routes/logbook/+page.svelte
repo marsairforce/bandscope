@@ -1,3 +1,5 @@
+<svelte:head><title>Station Logbook · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
