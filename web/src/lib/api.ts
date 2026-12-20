@@ -220,6 +220,30 @@ export interface HomeLocation {
 	latitude: number;
 	longitude: number;
 	grid: string;
+	/** Which layer answered: the viewer's own home, or the
+	 * instance default they inherit when they have not set one. */
+	source: 'personal' | 'default';
+	/** Default only: admin opt-in to show it to anonymous
+	 * visitors as a public reference point. Personal homes are
+	 * never public. */
+	is_public: boolean;
+}
+
+export interface HomeInput {
+	label: string;
+	latitude: number | null;
+	longitude: number | null;
+	grid: string | null;
+	is_public?: boolean;
+}
+
+/** GET /api/me/home: personal, instance default, and effective
+ * (personal ?? default) so the UI can label an inherited fallback. */
+export interface MyHomeState {
+	personal: HomeLocation | null;
+	default: HomeLocation | null;
+	effective: HomeLocation | null;
+	source: 'personal' | 'default' | null;
 }
 
 export interface Repeater {
@@ -378,15 +402,31 @@ export const fetchReferences = (includeDeleted = false) =>
 	getJson<ExternalReference[]>(`/api/references${includeDeleted ? '?include_deleted=1' : ''}`);
 export const fetchCountries = () => getJson<Country[]>('/api/countries');
 export const fetchCollections = () => getJson<CollectionStatus[]>('/api/settings/collections');
-export async function fetchHome(): Promise<HomeLocation | null> {
-	// Home coordinates are never public. Anonymous public pages
-	// skip the request entirely (no 401 noise) and fall back to
-	// an estimate; logged-in users get the real location.
-	await ensureAuth();
-	if (!canUsePersonal()) return null;
+/** The instance default home (Settings, admin-set). Anonymous
+ * visitors receive it only when an admin marked it a public
+ * reference point; otherwise the backend answers null. */
+export async function fetchDefaultHome(): Promise<HomeLocation | null> {
 	const res = await fetch('/api/settings/home');
 	if (!res.ok) return null;
 	return (await res.json()) as HomeLocation | null;
+}
+
+export const fetchMyHome = () => getJson<MyHomeState>('/api/me/home');
+
+/** The viewer's effective home for guide/regions/repeaters:
+ * personal ?? instance default. Anonymous visitors get the
+ * default only when it is a public reference point, else null
+ * (pages fall back to an estimate / no pin, no 401 noise). */
+export async function fetchHome(): Promise<HomeLocation | null> {
+	await ensureAuth();
+	if (canUsePersonal()) {
+		try {
+			return (await fetchMyHome()).effective;
+		} catch {
+			return null;
+		}
+	}
+	return fetchDefaultHome();
 }
 export const fetchRepeaters = (includeDeleted = false) =>
 	getJson<Repeater[]>(`/api/repeaters${includeDeleted ? '?include_deleted=1' : ''}`);
@@ -479,13 +519,16 @@ export const deleteNotable = (slug: string) =>
 export const restoreNotable = (slug: string) =>
 	sendJson<NotableFrequency>(`/api/notable/${encodeURIComponent(slug)}/restore`, 'POST');
 
-export const setHome = (input: {
-	label: string;
-	latitude: number | null;
-	longitude: number | null;
-	grid: string | null;
-}) => sendJson<HomeLocation>('/api/settings/home', 'PUT', input);
+/** Admin: set/clear the instance default home. */
+export const setHome = (input: HomeInput) =>
+	sendJson<HomeLocation>('/api/settings/home', 'PUT', input);
 export const clearHome = () => sendJson<void>('/api/settings/home', 'DELETE');
+
+/** Personal: set/clear my own home. Both answer the full state,
+ * so clearing shows the default fallback immediately. */
+export const setMyHome = (input: HomeInput) =>
+	sendJson<MyHomeState>('/api/me/home', 'PUT', input);
+export const clearMyHome = () => sendJson<MyHomeState>('/api/me/home', 'DELETE');
 
 export const createRepeater = (input: RepeaterInput) =>
 	sendJson<Repeater>('/api/repeaters', 'POST', input);

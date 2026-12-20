@@ -65,6 +65,7 @@
 			{#if menuOpen}
 				<div class="user-dropdown" role="menu">
 					<a role="menuitem" href="/logbook">My logbook</a>
+					<a role="menuitem" href="/home">My home location</a>
 					<a role="menuitem" href="/clubs">My clubs</a>
 					<a role="menuitem" href="/api-docs">Logbook API</a>
 					<a role="menuitem" href="{issuer}/profile">Profile</a>

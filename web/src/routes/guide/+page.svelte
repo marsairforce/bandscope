@@ -210,10 +210,11 @@
 				<p class="muted">
 					Sunrise {fmtTime(solar.sunrise_unix)} · Sunset {fmtTime(solar.sunset_unix)} (local)
 					{#if solarIsEstimate}
-						<br />Estimated from your browser timezone at 45°N — set your
-						<a href="/settings">home location</a> for real sunrise/sunset.
+						<br />Estimated from your browser timezone at 45°N — set
+						<a href="/home">my home location</a> for real sunrise/sunset.
 					{:else if home}
-						<br />For {home.label || home.grid}.
+						<br />For {home.source === 'default' ? 'the instance default, ' : ''}{home.label || home.grid}.
+						{#if home.source === 'default'}<a href="/home">Set my home location</a> to override it.{/if}
 					{/if}
 				</p>
 				{#if solar.greyline}

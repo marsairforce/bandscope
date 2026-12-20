@@ -375,11 +375,12 @@ fn set_cookie(name: &str, value: &str, http_only: bool, secure: bool, max_age: i
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     Public,
-    /// Logged in with a personal-layer role (logbook, repeaters, home read).
+    /// Logged in with a personal-layer role (logbook, repeaters,
+    /// own home location).
     Personal,
     /// Reference-data mutations.
     Editor,
-    /// Settings + home-location writes.
+    /// Settings + instance-default home-location writes.
     Admin,
 }
 
@@ -418,11 +419,19 @@ pub fn classify(method: &Method, path: &str, query: Option<&str>) -> Requirement
         return if write { Requirement::Editor } else { Requirement::Personal }
             .max_personal_for_log(path);
     }
+    if path == "/api/me/home" {
+        // Home is personal data keyed on the viewer's sub; any
+        // personal-layer role may read/write/clear their own.
+        return Requirement::Personal;
+    }
     if path == "/api/settings/home" {
-        // Coordinates are never public; any granted user may read
-        // (guide/repeaters derive solar/distance from home), only
-        // admin may change them.
-        return if write { Requirement::Admin } else { Requirement::Personal };
+        // The instance default. Writes are admin-only. Reads pass
+        // the middleware so the handler can apply the privacy rule:
+        // personal-layer users may see the fallback, anonymous
+        // visitors only when an admin explicitly marked it a
+        // public reference point (default off; coordinates that
+        // were private stay private).
+        return if write { Requirement::Admin } else { Requirement::Public };
     }
     if path.starts_with("/api/settings/") {
         return Requirement::Admin;
@@ -1087,7 +1096,11 @@ mod tests {
         assert_eq!(classify(&p, "/api/log", None), Requirement::Personal);
         assert_eq!(classify(&g, "/api/repeaters", None), Requirement::Personal);
         assert_eq!(classify(&p, "/api/repeaters/import", None), Requirement::Editor);
-        assert_eq!(classify(&g, "/api/settings/home", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/me/home", None), Requirement::Personal);
+        assert_eq!(classify(&Method::PUT, "/api/me/home", None), Requirement::Personal);
+        assert_eq!(classify(&Method::DELETE, "/api/me/home", None), Requirement::Personal);
+        // Default-home read is handler-gated (public-reference opt-in).
+        assert_eq!(classify(&g, "/api/settings/home", None), Requirement::Public);
         assert_eq!(
             classify(&Method::PUT, "/api/settings/home", None),
             Requirement::Admin

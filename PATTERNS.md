@@ -543,3 +543,27 @@ never broken panels; auth loading shows a plain loading state.
 **Where used.** Janus profile page (origin); Bandscope Settings
 (home, collections, notable, glossary, repeaters, codes, links,
 database) 2026-12-19.
+
+## Personal vs instance settings: home location
+
+**Pattern.** A setting that describes the *viewer* is personal
+data, not an admin setting, even when the first version had one
+user and one row. Shape: per-user row keyed on `sub` (standalone
+`local`), an instance default as fallback, effective = personal ??
+default, and the UI labels which layer answered (`source`) so an
+inherited default never masquerades as the viewer's own choice.
+Clearing the personal value falls back instead of losing the
+feature. The pre-existing singleton becomes the default, preserved
+as-is; nobody's data moves and nobody is forced to re-enter it.
+Privacy does not widen on rename: a formerly private value stays
+private unless an admin explicitly opts it into public-reference
+use (default off). Personal values are never public. Editing lives
+where the user already is (user chip, inline on the page that uses
+it), not behind the admin wall; Settings keeps only the default.
+
+**Where used.** Bandscope home location 2026-12-19 (Travis spotted
+it admin-only in Settings): `user_home_locations`, `/api/me/home`,
+Settings → Default home location, repeater distances + guide solar
++ regions pin from the viewer's effective home. Supersedes the
+"admin = Settings/home" line in the Janus-indoctrination entry
+above.

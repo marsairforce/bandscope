@@ -70,17 +70,20 @@ Two modes, chosen by `AUTH_MODE`:
   reference, modes, regions, glossary, codes, notable frequencies)
   stays **public read**. The personal layer requires login: each user
   gets their own station logbook (read/write even with read-level
-  access; nobody sees anyone else's), repeaters and home location are
-  login-only (home coordinates are never public), reference-data edits
-  need the `edit` role, and Settings + home-location changes need
-  `admin`.
+  access; nobody sees anyone else's), repeaters are login-only, and
+  home location is personal: each user sets their own (user chip →
+  My home location), inheriting an admin-set instance default until
+  they do. Personal coordinates are never public; the default is
+  shown to anonymous visitors only if an admin explicitly marks it
+  a public reference point. Reference-data edits need the `edit`
+  role; Settings (including the default home) needs `admin`.
 
 Register Bandscope in Janus (Admin → Applications): confidential
 client `bandscope`, redirect URI `{PUBLIC_URL}/auth/callback`,
 post-logout redirect `{PUBLIC_URL}/`, boilerplate roles
 `login/read/edit/admin/api` ticked. Role mapping: `read` = personal
 logbook + personal-layer read, `edit` = reference-data edits,
-`admin` = Settings and home location, `api` = personal API keys
+`admin` = Settings and the default home location, `api` = personal API keys
 for the logbook API (below).
 Grant yourself `admin` in the Access matrix, put the client secret in
 `.env` (`JANUS_CLIENT_SECRET`, never in git), set `AUTH_MODE=janus`,
@@ -258,8 +261,13 @@ standalone — fine on a LAN, do not expose it to the internet.
 - `/api-docs` **Logbook API** — how to get a Janus API key, curl
   examples, endpoint table, ADIF notes (also linked from the user
   chip menu and footer).
-- `/settings` **Settings** — home location (label + lat/lon or Maidenhead
-  grid; stored only in the local database), data collections overview
+- `/home` **My home location** — your personal "local" (label + lat/lon
+  or Maidenhead grid), editable by any logged-in user from the user
+  chip or inline on Repeaters; until you set one you inherit the
+  instance default, labelled as such wherever it is used.
+- `/settings` **Settings** (admin) — default home location (the
+  instance fallback; optional public-reference opt-in for anonymous
+  guide/regions), data collections overview
   (row counts, origin, dirty state vs files), notable-frequency, glossary,
   repeater, codes and external-link CRUD, Reload seed data with diff
   preview, Export overlay/seed, and destructive Reset.
@@ -291,9 +299,12 @@ standalone — fine on a LAN, do not expose it to the internet.
 | `POST /api/repeaters/{slug}/restore` | un-tombstone repeater |
 | `POST /api/repeaters/import` | `{csv}` — Bandscope or CHIRP CSV, detected by header; returns added/updated/skipped/errors |
 | `GET /api/repeaters/export.csv?format=chirp\|csv&slugs=a,b` | export (filtered) repeaters as CHIRP codeplug CSV or Bandscope CSV |
-| `GET /api/settings/home` | home location or `null` |
-| `PUT /api/settings/home` | set home (`label`, `latitude`+`longitude`, or `grid`) |
-| `DELETE /api/settings/home` | clear home |
+| `GET /api/me/home` | my home state: `personal`, instance `default`, `effective` (personal ?? default), `source` |
+| `PUT /api/me/home` | set my home (`label`, `latitude`+`longitude`, or `grid`); answers the full state |
+| `DELETE /api/me/home` | clear my home (effective falls back to the default); answers the full state |
+| `GET /api/settings/home` | instance default home or `null` (anonymous: only when marked public reference) |
+| `PUT /api/settings/home` | admin: set default home (plus `is_public` opt-in) |
+| `DELETE /api/settings/home` | admin: clear default home |
 | `GET /api/settings/collections` | per-collection counts, dirty state, last export/reload |
 | `POST /api/settings/reload` | `{collection?, preview}` — diff preview or apply seed+overlay merge |
 | `POST /api/settings/reset` | `{collection?}` — destructive: seed file only, overlay ignored |
@@ -468,12 +479,26 @@ Ways in:
   `retired_as_of` — repeaters die too, and history is kept, hidden by
   default.
 
-**Home location** (Settings) is where "local" is: label plus
-latitude/longitude, or a Maidenhead grid whose centre is used. It is
-stored only in the local database, never in seed/overlay files.
+**Home location** is where "local" is — and local is personal.
+Each user sets their own (user chip → **My home location**, or inline
+on the Repeaters page): label plus latitude/longitude, or a
+Maidenhead grid whose centre is used. Until they do, they inherit
+the instance default an admin sets in Settings → **Default home
+location** (the pre-existing singleton home became that default,
+preserved as-is); the UI labels an inherited default as a default,
+never as the viewer's own. Clearing a personal home falls back to
+the default again. Standalone mode's home belongs to the implicit
+local user, with the same default underneath. Homes live only in
+the database, never in seed/overlay files. Personal coordinates are
+never public; the default reaches anonymous visitors (guide solar
+times, regions pin) only when an admin ticks **Public reference
+point** — off by default, so a formerly private home does not become
+public by being renamed. Repeaters themselves stay login-only.
 Repeaters with coordinates get haversine distance and initial bearing
-from home, sort nearest-first, and can be radius-filtered; the filtered
-list exports as a CHIRP codeplug CSV for the handheld.
+from the viewer's effective home, sort nearest-first, and can be
+radius-filtered; the filtered list exports as a CHIRP codeplug CSV
+for the handheld. The guide's solar card and the regions map pin use
+the same effective home.
 
 ## Database backend (SQLite / PostgreSQL)
 
@@ -498,7 +523,8 @@ enter the target, **Test connect**, then **Migrate**. Writes pause
 table, and a non-empty target is refused unless you tick wipe and
 type `WIPE`. Everything durable migrates with ids preserved —
 reference collections (source/locked/tombstone flags included),
-home location, collection state, app users, clubs, memberships,
+default + per-user home locations, collection state, app users,
+clubs, memberships,
 join requests, notifications and the logbook. Sessions and auth
 flows do not migrate: everyone logs in again. Seed and
 `*-user.csv` overlay files are untouched, and Reload seed data

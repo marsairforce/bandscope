@@ -1134,12 +1134,21 @@ async fn restore_notable(
 // kept for distance/bearing from home; repeaters deliberately get no
 // map pins (VHF is local scale; the world map would just clutter).
 
+/// A home location, personal or instance-default. `source` says
+/// which layer answered ("personal" | "default") so the UI can
+/// label an inherited fallback honestly instead of pretending the
+/// viewer set it. `is_public` is only meaningful on the default:
+/// an admin opt-in to show that reference point to anonymous
+/// visitors (guide solar, regions pin). Personal homes are never
+/// public.
 #[derive(Debug, Clone, Serialize)]
 struct HomeLocation {
     label: String,
     latitude: f64,
     longitude: f64,
     grid: String,
+    source: String,
+    is_public: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1153,30 +1162,90 @@ struct HomeInput {
     /// Maidenhead locator alternative to lat/lon (centre is used).
     #[serde(default)]
     grid: Option<String>,
+    /// Instance-default only: publish as an anonymous reference
+    /// point. Ignored for personal homes.
+    #[serde(default)]
+    is_public: bool,
 }
 
-async fn get_home(pool: &Pool) -> ApiResult<Option<HomeLocation>> {
-    let row = sqlx::query_as::<_, (String, f64, f64)>(
-        "SELECT label, latitude, longitude FROM home_location WHERE id = 1",
-    )
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|(label, latitude, longitude)| HomeLocation {
+/// Personal home + instance default + the effective answer.
+/// Effective = personal when set, else the default, else none.
+/// A fresh user therefore inherits the default display without
+/// owning a copy of it; clearing the personal home falls back
+/// again instead of losing "local" entirely.
+#[derive(Debug, Clone, Serialize)]
+struct MyHomeState {
+    personal: Option<HomeLocation>,
+    default: Option<HomeLocation>,
+    effective: Option<HomeLocation>,
+    source: Option<String>,
+}
+
+fn home_from_row(
+    label: String,
+    latitude: f64,
+    longitude: f64,
+    source: &str,
+    is_public: bool,
+) -> HomeLocation {
+    HomeLocation {
         grid: maidenhead(latitude, longitude),
         label,
         latitude,
         longitude,
+        source: source.to_string(),
+        is_public,
+    }
+}
+
+async fn get_default_home(pool: &Pool) -> ApiResult<Option<HomeLocation>> {
+    let row = sqlx::query_as::<_, (String, f64, f64, i64)>(
+        "SELECT label, latitude, longitude, public_reference FROM home_location WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(label, latitude, longitude, public)| {
+        home_from_row(label, latitude, longitude, "default", public != 0)
     }))
 }
 
-async fn home_location(State(pool): State<Pool>) -> ApiResult<Json<Option<HomeLocation>>> {
-    Ok(Json(get_home(&pool).await?))
+async fn get_personal_home(pool: &Pool, sub: &str) -> ApiResult<Option<HomeLocation>> {
+    let row = sqlx::query_as::<_, (String, f64, f64)>(
+        "SELECT label, latitude, longitude FROM user_home_locations WHERE user_sub = $1",
+    )
+    .bind(sub)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(label, latitude, longitude)| {
+        home_from_row(label, latitude, longitude, "personal", false)
+    }))
 }
 
-async fn set_home_location(
-    State(pool): State<Pool>,
-    Json(input): Json<HomeInput>,
-) -> ApiResult<Json<HomeLocation>> {
+async fn my_home_state(pool: &Pool, user: &auth::CurrentUser) -> ApiResult<MyHomeState> {
+    let personal = get_personal_home(pool, &user.sub).await?;
+    let default = get_default_home(pool).await?;
+    let effective = personal.clone().or_else(|| default.clone());
+    let source = effective.as_ref().map(|h| h.source.clone());
+    Ok(MyHomeState { personal, default, effective, source })
+}
+
+/// The viewer's effective home: personal, else instance default.
+/// Anonymous viewers get the default only when an admin marked it
+/// a public reference point — an existing private home must not
+/// become public merely because it was renamed "default".
+async fn effective_home(
+    pool: &Pool,
+    user: Option<&auth::CurrentUser>,
+) -> ApiResult<Option<HomeLocation>> {
+    match user {
+        Some(user) if user.can_use_personal() => {
+            Ok(my_home_state(pool, user).await?.effective)
+        }
+        _ => Ok(get_default_home(pool).await?.filter(|h| h.is_public)),
+    }
+}
+
+fn parse_home_input(input: &HomeInput) -> ApiResult<(String, f64, f64)> {
     let grid = input.grid.as_deref().map(str::trim).filter(|g| !g.is_empty());
     let (latitude, longitude) = match (input.latitude, input.longitude, grid) {
         (Some(lat), Some(lon), g) => {
@@ -1198,17 +1267,48 @@ async fn set_home_location(
             ));
         }
     };
+    Ok((input.label.trim().to_string(), latitude, longitude))
+}
+
+/// GET /api/settings/home — the instance default. Personal-layer
+/// users may read the fallback they inherit; anonymous visitors
+/// (and api-only accounts) see it only when it is a public
+/// reference point, otherwise `null` (anonymous) / 403 (api-only).
+async fn home_location(
+    State(pool): State<Pool>,
+    user: Option<axum::Extension<auth::CurrentUser>>,
+) -> ApiResult<Json<Option<HomeLocation>>> {
+    let default = get_default_home(&pool).await?;
+    match user {
+        Some(axum::Extension(user)) if user.can_use_personal() => Ok(Json(default)),
+        Some(_) => match default {
+            Some(h) if h.is_public => Ok(Json(Some(h))),
+            _ => Err(ApiError(StatusCode::FORBIDDEN, "insufficient role".into())),
+        },
+        None => Ok(Json(default.filter(|h| h.is_public))),
+    }
+}
+
+/// PUT /api/settings/home — admin sets the instance default.
+async fn set_home_location(
+    State(pool): State<Pool>,
+    Json(input): Json<HomeInput>,
+) -> ApiResult<Json<HomeLocation>> {
+    let (label, latitude, longitude) = parse_home_input(&input)?;
     sqlx::query(
-        "INSERT INTO home_location (id, label, latitude, longitude) VALUES (1, $1, $2, $3) \
+        "INSERT INTO home_location (id, label, latitude, longitude, public_reference) \
+         VALUES (1, $1, $2, $3, $4) \
          ON CONFLICT(id) DO UPDATE SET label = excluded.label, \
-           latitude = excluded.latitude, longitude = excluded.longitude",
+           latitude = excluded.latitude, longitude = excluded.longitude, \
+           public_reference = excluded.public_reference",
     )
-    .bind(input.label.trim())
+    .bind(&label)
     .bind(latitude)
     .bind(longitude)
+    .bind(if input.is_public { 1_i64 } else { 0 })
     .execute(&pool)
     .await?;
-    Ok(Json(get_home(&pool).await?.unwrap()))
+    Ok(Json(get_default_home(&pool).await?.unwrap()))
 }
 
 async fn clear_home_location(State(pool): State<Pool>) -> ApiResult<StatusCode> {
@@ -1216,6 +1316,51 @@ async fn clear_home_location(State(pool): State<Pool>) -> ApiResult<StatusCode> 
         .execute(&pool)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- my home location (personal layer) ----------
+
+async fn my_home(
+    State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
+) -> ApiResult<Json<MyHomeState>> {
+    Ok(Json(my_home_state(&pool, &user).await?))
+}
+
+async fn set_my_home(
+    State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
+    Json(input): Json<HomeInput>,
+) -> ApiResult<Json<MyHomeState>> {
+    let (label, latitude, longitude) = parse_home_input(&input)?;
+    sqlx::query(
+        "INSERT INTO user_home_locations (user_sub, label, latitude, longitude, updated_at) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT(user_sub) DO UPDATE SET label = excluded.label, \
+           latitude = excluded.latitude, longitude = excluded.longitude, \
+           updated_at = excluded.updated_at",
+    )
+    .bind(&user.sub)
+    .bind(&label)
+    .bind(latitude)
+    .bind(longitude)
+    .bind(overlay::now_unix())
+    .execute(&pool)
+    .await?;
+    Ok(Json(my_home_state(&pool, &user).await?))
+}
+
+async fn clear_my_home(
+    State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
+) -> ApiResult<Json<MyHomeState>> {
+    sqlx::query("DELETE FROM user_home_locations WHERE user_sub = $1")
+        .bind(&user.sub)
+        .execute(&pool)
+        .await?;
+    // Answer with the new state: effective now falls back to the
+    // instance default (or none), which the UI displays as such.
+    Ok(Json(my_home_state(&pool, &user).await?))
 }
 
 /// Centre of a Maidenhead locator (4 or 6 chars), WGS84 degrees.
@@ -1386,6 +1531,7 @@ fn decorate_repeater(row: RepeaterRow, home: &Option<HomeLocation>) -> Repeater 
 
 async fn list_repeaters(
     State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Query(query): Query<NotableQuery>,
 ) -> ApiResult<Json<Vec<Repeater>>> {
     let include_deleted = query.include_deleted.unwrap_or(0) != 0;
@@ -1396,7 +1542,7 @@ async fn list_repeaters(
     .bind(if include_deleted { 1_i64 } else { 0 })
     .fetch_all(&pool)
     .await?;
-    let home = get_home(&pool).await?;
+    let home = effective_home(&pool, Some(&user)).await?;
     let mut out: Vec<Repeater> = rows.into_iter().map(|r| decorate_repeater(r, &home)).collect();
     if home.is_some() {
         // Nearest first; repeaters without coordinates sink to the end.
@@ -1442,6 +1588,7 @@ async fn upsert_repeater(pool: &Pool, input: &RepeaterInput) -> ApiResult<bool> 
 
 async fn create_repeater(
     State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Json(input): Json<RepeaterInput>,
 ) -> ApiResult<(StatusCode, Json<Repeater>)> {
     validate_repeater(&input)?;
@@ -1454,12 +1601,13 @@ async fn create_repeater(
         return Err(ApiError(StatusCode::CONFLICT, format!("slug '{slug}' already exists (restore it if tombstoned)")));
     }
     upsert_repeater(&pool, &input).await?;
-    let home = get_home(&pool).await?;
+    let home = effective_home(&pool, Some(&user)).await?;
     Ok((StatusCode::CREATED, Json(decorate_repeater(get_repeater_row(&pool, &slug).await?, &home))))
 }
 
 async fn update_repeater(
     State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(slug): Path<String>,
     Json(mut input): Json<RepeaterInput>,
 ) -> ApiResult<Json<Repeater>> {
@@ -1473,7 +1621,7 @@ async fn update_repeater(
         return Err(ApiError(StatusCode::NOT_FOUND, "repeater not found".into()));
     }
     upsert_repeater(&pool, &input).await?;
-    let home = get_home(&pool).await?;
+    let home = effective_home(&pool, Some(&user)).await?;
     Ok(Json(decorate_repeater(get_repeater_row(&pool, &slug).await?, &home)))
 }
 
@@ -1500,6 +1648,7 @@ async fn delete_repeater(
 
 async fn restore_repeater(
     State(pool): State<Pool>,
+    axum::Extension(user): axum::Extension<auth::CurrentUser>,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Repeater>> {
     let result = sqlx::query("UPDATE repeaters SET deleted = 0, source = 'user' WHERE slug = $1")
@@ -1507,7 +1656,7 @@ async fn restore_repeater(
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "repeater not found".into()));
     }
-    let home = get_home(&pool).await?;
+    let home = effective_home(&pool, Some(&user)).await?;
     Ok(Json(decorate_repeater(get_repeater_row(&pool, &slug).await?, &home)))
 }
 
@@ -2666,6 +2815,10 @@ fn build_app(pool: Pool, auth_state: auth::AuthState, backend_state: backend::Ba
             "/api/settings/home",
             get(home_location).put(set_home_location).delete(clear_home_location),
         )
+        .route(
+            "/api/me/home",
+            get(my_home).put(set_my_home).delete(clear_my_home),
+        )
         .route("/api/settings/collections", get(settings_collections))
         .route("/api/settings/reload", post(settings_reload))
         .route("/api/settings/reset", post(settings_reset))
@@ -3336,11 +3489,13 @@ mod tests {
         // Public read stays public.
         assert_eq!(call(&app, "GET", "/api/allocations", None, false, None).await.0, StatusCode::OK);
         assert_eq!(call(&app, "GET", "/api/glossary", None, false, None).await.0, StatusCode::OK);
-        // Anonymous: personal layer + writes + settings + home are 401.
+        // Anonymous: personal layer + writes + settings are 401.
+        // (GET /api/settings/home is the exception: handler-gated,
+        // answers null unless the default is a public reference.)
         for (m, uri) in [
             ("GET", "/api/log"),
             ("GET", "/api/repeaters"),
-            ("GET", "/api/settings/home"),
+            ("GET", "/api/me/home"),
             ("GET", "/api/settings/collections"),
             ("POST", "/api/settings/reset"),
             ("POST", "/api/glossary"),
@@ -3408,6 +3563,104 @@ mod tests {
         );
     }
 
+
+    /// Per-user home (Travis, 2026-12-19): personal home keyed on
+    /// sub, instance default as fallback, repeater distances from
+    /// the viewer's effective home, private default never leaks
+    /// to anonymous visitors.
+    #[tokio::test]
+    async fn per_user_home_fallback_and_privacy() {
+        let (app, pool) = auth_test_app(auth::AuthMode::Janus).await;
+        let reader = add_session(&pool, "reader-sub", &["login", "read"]).await;
+        let reader2 = add_session(&pool, "reader2-sub", &["login", "read"]).await;
+        let admin = add_session(&pool, "admin-sub", &["admin"]).await;
+        let api_only = add_session(&pool, "api-sub", &["api"]).await;
+        let ottawa = serde_json::json!({"label":"Ottawa default","latitude":45.4215,"longitude":-75.6972});
+        let toronto = serde_json::json!({"label":"Toronto mine","latitude":43.6532,"longitude":-79.3832});
+
+        // Only admin sets the instance default.
+        assert_eq!(
+            call(&app, "PUT", "/api/settings/home", Some(&reader), true, Some(ottawa.clone())).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, body) = call(&app, "PUT", "/api/settings/home", Some(&admin), true, Some(ottawa)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"source\":\"default\"") && body.contains("\"is_public\":false"), "{body}");
+
+        // Private default: anonymous gets null (no coordinates, no
+        // label), api-only gets 403, personal users inherit it.
+        let (status, body) = call(&app, "GET", "/api/settings/home", None, false, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "null");
+        assert_eq!(call(&app, "GET", "/api/settings/home", Some(&api_only), false, None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "GET", "/api/me/home", None, false, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(&app, "GET", "/api/me/home", Some(&api_only), false, None).await.0, StatusCode::FORBIDDEN);
+        let (status, body) = call(&app, "GET", "/api/me/home", Some(&reader), false, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(state["personal"].is_null(), "{body}");
+        assert_eq!(state["effective"]["label"], "Ottawa default");
+        assert_eq!(state["source"], "default");
+
+        // Reader sets a personal home; nobody else's view changes,
+        // including the admin's (default is not the admin's home).
+        let (status, body) = call(&app, "PUT", "/api/me/home", Some(&reader), true, Some(toronto)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["personal"]["label"], "Toronto mine");
+        assert_eq!(state["effective"]["label"], "Toronto mine");
+        assert_eq!(state["source"], "personal");
+        for session in [&reader2, &admin] {
+            let (_, body) = call(&app, "GET", "/api/me/home", Some(session), false, None).await;
+            let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(state["personal"].is_null(), "{body}");
+            assert_eq!(state["effective"]["label"], "Ottawa default");
+        }
+
+        // Repeater distances/sorting use the viewer's effective
+        // home: Toronto repeater nearest for reader, Ottawa
+        // repeater nearest for reader2 on the default.
+        for (slug, callsign, lat, lon) in [
+            ("ve3ott", "VE3OTT", 45.4215, -75.6972),
+            ("ve3tor", "VE3TOR", 43.6532, -79.3832),
+        ] {
+            sqlx::query(
+                "INSERT INTO repeaters (slug, callsign, output_freq_hz, latitude, longitude) \
+                 VALUES ($1, $2, 146940000, $3, $4)",
+            )
+            .bind(slug).bind(callsign).bind(lat).bind(lon)
+            .execute(&pool).await.unwrap();
+        }
+        let (_, body) = call(&app, "GET", "/api/repeaters", Some(&reader), false, None).await;
+        let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(rows[0]["callsign"], "VE3TOR", "{body}");
+        assert!(rows[0]["distance_km"].as_f64().unwrap() < 1.0, "{body}");
+        let (_, body) = call(&app, "GET", "/api/repeaters", Some(&reader2), false, None).await;
+        let rows: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(rows[0]["callsign"], "VE3OTT", "{body}");
+
+        // Clearing the personal home falls back to the default.
+        let (status, body) = call(&app, "DELETE", "/api/me/home", Some(&reader), true, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let state: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(state["personal"].is_null(), "{body}");
+        assert_eq!(state["effective"]["label"], "Ottawa default");
+        assert_eq!(state["source"], "default");
+
+        // Admin may explicitly publish the default as an anonymous
+        // reference point; only then does anonymous see it.
+        let public = serde_json::json!({"label":"Ottawa default","latitude":45.4215,"longitude":-75.6972,"is_public":true});
+        assert_eq!(
+            call(&app, "PUT", "/api/settings/home", Some(&admin), true, Some(public)).await.0,
+            StatusCode::OK
+        );
+        let (status, body) = call(&app, "GET", "/api/settings/home", None, false, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Ottawa default") && body.contains("\"is_public\":true"), "{body}");
+        // Repeaters themselves stay login-only regardless.
+        assert_eq!(call(&app, "GET", "/api/repeaters", None, false, None).await.0, StatusCode::UNAUTHORIZED);
+    }
+
     #[tokio::test]
     async fn standalone_mode_is_all_open() {
         let (app, pool) = auth_test_app(auth::AuthMode::Standalone).await;
@@ -3420,6 +3673,13 @@ mod tests {
         .unwrap();
         assert_eq!(call(&app, "GET", "/api/log", None, false, None).await.0, StatusCode::OK);
         assert_eq!(call(&app, "GET", "/api/settings/collections", None, false, None).await.0, StatusCode::OK);
+        // Standalone personal home is the implicit local user's.
+        let (status, body) = call(
+            &app, "PUT", "/api/me/home", None, false,
+            Some(serde_json::json!({"label":"Local","latitude":45.4215,"longitude":-75.6972})),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"source\":\"personal\""), "{body}");
         let (status, body) = call(&app, "GET", "/api/me", None, false, None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("standalone"), "{body}");
@@ -3592,6 +3852,20 @@ mod tests {
         }
         assert!(settings.contains("sectionFromHash()"), "hash deep-links select section");
         assert!(settings.contains("Admin role required"), "non-admin wall, not broken panels");
+        // Per-user home: chip link, own page, repeaters inline
+        // edit, Settings holds only the labelled default, regions
+        // pins the effective home, api talks to /api/me/home.
+        let chip = include_str!("../web/src/lib/UserChip.svelte");
+        assert!(chip.contains("My home location"), "chip links to personal home");
+        let my_home = include_str!("../web/src/routes/home/+page.svelte");
+        assert!(my_home.contains("ensureAuth()"), "my home waits for auth");
+        assert!(my_home.contains("inheriting the instance default"), "fallback labelled");
+        let repeaters = include_str!("../web/src/routes/repeaters/+page.svelte");
+        assert!(repeaters.contains("Edit my home location"), "repeaters inline home edit");
+        assert!(settings.contains("Default home location"), "settings default labelled");
+        assert!(regions.contains("fetchHome()"), "regions uses effective home");
+        assert!(regions.contains("kind: 'home'"), "regions home pin");
+        assert!(api.contains("/api/me/home"), "personal home API wired");
     }
 
     #[test]

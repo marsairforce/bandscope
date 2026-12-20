@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { auth, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
+	import HomeLocationForm from '../../lib/HomeLocationForm.svelte';
 	import {
 		GLOSSARY_CATEGORIES,
 		NOTABLE_CATEGORIES,
@@ -19,7 +20,7 @@
 		fetchCodes,
 		fetchCollections,
 		fetchGlossary,
-		fetchHome,
+		fetchDefaultHome,
 		fetchNotable,
 		fetchReferences,
 		fetchRepeaters,
@@ -53,6 +54,7 @@
 		type GlossaryInput,
 		type ExternalReference,
 		type GlossaryTerm,
+		type HomeInput,
 		type HomeLocation,
 		type NotableCategory,
 		type NotableFrequency,
@@ -78,7 +80,6 @@
 	let editingTerm = $state<string | null>(null);
 	let termForm = $state<GlossaryInput>(blankTermForm());
 	let home = $state<HomeLocation | null>(null);
-	let homeForm = $state({ label: '', latitude: null as number | null, longitude: null as number | null, grid: '' });
 	let editingRepeater = $state<string | null>(null);
 	let repeaterForm = $state<RepeaterInput>(blankRepeaterForm());
 	let error = $state('');
@@ -153,22 +154,21 @@
 			fetchGlossary(true),
 			fetchCodes(true),
 			fetchReferences(true),
-			fetchHome()
+			fetchDefaultHome()
 		]);
-		if (home) {
-			homeForm = { label: home.label, latitude: home.latitude, longitude: home.longitude, grid: home.grid };
-		}
 	}
 
-	async function saveHome() {
+	async function saveDefaultHome(input: HomeInput) {
 		await run(async () => {
-			const saved = await setHome({
-				label: homeForm.label,
-				latitude: homeForm.latitude,
-				longitude: homeForm.longitude,
-				grid: homeForm.grid.trim() ? homeForm.grid.trim() : null
-			});
-			return `Home set to ${saved.label || saved.grid} (${saved.latitude.toFixed(4)}, ${saved.longitude.toFixed(4)}, grid ${saved.grid}). Stored only in the local database.`;
+			const saved = await setHome(input);
+			return `Default home set to ${saved.label || saved.grid} (${saved.latitude.toFixed(4)}, ${saved.longitude.toFixed(4)}, grid ${saved.grid})${saved.is_public ? ' — public reference point' : ''}. Users without a personal home inherit it.`;
+		});
+	}
+
+	async function clearDefaultHome() {
+		await run(async () => {
+			await clearHome();
+			return 'Default home location cleared. Personal homes are untouched.';
 		});
 	}
 
@@ -314,7 +314,7 @@
 	// Side-panel sections, Janus profile style: hash deep-links,
 	// roving-tabindex keyboard nav, one panel visible at a time.
 	const sections = [
-		{ id: 'home', label: 'Home location' },
+		{ id: 'home', label: 'Default home location' },
 		{ id: 'collections', label: 'Collections' },
 		{ id: 'notable', label: 'Notable frequencies' },
 		{ id: 'glossary', label: 'Glossary' },
@@ -596,46 +596,25 @@
 	<div class="settings-content">
 
 <div class="panel" id="settings-panel-home" role="tabpanel" aria-labelledby="settings-tab-home" hidden={activeSection !== 'home'}>
-	<h2>Home location</h2>
+	<h2>Default home location</h2>
 	<p class="muted small">
-		Where "local" is: distance, bearing, nearest-first sorting and the radius filter on the
-		Repeaters page compute from here. Stored only in the local database — never in seed or
-		overlay files. Give latitude/longitude, or a <a href="/glossary#maidenhead">Maidenhead grid</a> (its centre is used).
+		The instance fallback for "local": users who have not set
+		<a href="/home">their own home location</a> inherit this for repeater distance/bearing,
+		nearest-first sorting, guide solar times and the regions map pin. It is not the admin's
+		personal home — set that under My home location like everyone else. Stored only in the local
+		database, never in seed or overlay files. Give latitude/longitude, or a
+		<a href="/glossary#maidenhead">Maidenhead grid</a> (its centre is used).
 	</p>
-	<form
-		class="edit-form"
-		onsubmit={(e) => {
-			e.preventDefault();
-			saveHome();
-		}}
-	>
-		<label>Label <input bind:value={homeForm.label} placeholder="Home" /></label>
-		<label>
-			Latitude
-			<input type="number" step="any" min="-90" max="90" bind:value={homeForm.latitude} placeholder="45.4215" />
-		</label>
-		<label>
-			Longitude
-			<input type="number" step="any" min="-180" max="180" bind:value={homeForm.longitude} placeholder="-75.6972" />
-		</label>
-		<label><a href="/glossary#maidenhead">Maidenhead grid</a> <input bind:value={homeForm.grid} placeholder="FN25ch" /></label>
-		<div class="wide">
-			<button class="primary" disabled={busy} type="submit">Save home</button>
-			{#if home}
-				<button
-					disabled={busy}
-					type="button"
-					onclick={() =>
-						run(async () => {
-							await clearHome();
-							homeForm = { label: '', latitude: null, longitude: null, grid: '' };
-							return 'Home location cleared.';
-						})}>Clear</button
-				>
-				<span class="muted small">Current: {home.label || home.grid} — {home.latitude.toFixed(4)}, {home.longitude.toFixed(4)} ({home.grid})</span>
-			{/if}
-		</div>
-	</form>
+	{#key home ? `${home.label}|${home.latitude}|${home.longitude}|${home.is_public}` : 'none'}
+		<HomeLocationForm
+			initial={home}
+			saveLabel="Save default home"
+			clearLabel="Clear default"
+			showPublic={true}
+			onSave={saveDefaultHome}
+			onClear={clearDefaultHome}
+		/>
+	{/key}
 </div>
 
 <div class="panel" id="settings-panel-collections" role="tabpanel" aria-labelledby="settings-tab-collections" hidden={activeSection !== 'collections'}>

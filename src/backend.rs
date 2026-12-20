@@ -19,7 +19,8 @@
 //!     by design — everyone logs in again on the new backend,
 //!     which is also what you want after a backend move. App
 //!     users, clubs, memberships, join requests, notifications,
-//!     log entries, home location, collection state and every
+//!     log entries, default + per-user home locations, collection
+//!     state and every
 //!     reference/seed table do migrate, ids preserved.
 //!   * Seed/overlay files are untouched: rows copy as-is (source,
 //!     locked and tombstone flags included), `*-user.csv` overlays
@@ -185,7 +186,10 @@ const TABLES: &[TableSpec] = &[
     },
     TableSpec {
         name: "home_location",
-        columns: &[("id", Int), ("label", Text), ("latitude", Real), ("longitude", Real)],
+        columns: &[
+            ("id", Int), ("label", Text), ("latitude", Real),
+            ("longitude", Real), ("public_reference", Int),
+        ],
         order_by: "id",
         has_identity: true,
     },
@@ -229,6 +233,15 @@ const TABLES: &[TableSpec] = &[
             ("first_seen_at", Int), ("last_login_at", Int),
         ],
         order_by: "sub",
+        has_identity: false,
+    },
+    TableSpec {
+        name: "user_home_locations",
+        columns: &[
+            ("user_sub", Text), ("label", Text), ("latitude", Real),
+            ("longitude", Real), ("updated_at", Int),
+        ],
+        order_by: "user_sub",
         has_identity: false,
     },
     TableSpec {
@@ -296,6 +309,7 @@ const BANDSCOPE_TABLES: &[&str] = &[
     "external_references", "countries", "repeaters", "home_location",
     "glossary", "codes", "app_users", "sessions", "auth_flows",
     "clubs", "club_members", "club_join_requests", "notifications",
+    "user_home_locations",
     "_sqlx_migrations",
 ];
 
@@ -1653,7 +1667,7 @@ mod tests {
             "modes", "external_references", "countries", "repeaters",
             "home_location", "glossary", "codes", "collection_state",
             "app_users", "clubs", "club_members", "club_join_requests",
-            "log_entries", "notifications",
+            "log_entries", "notifications", "user_home_locations",
         ] {
             assert!(names.contains(&expected), "spec missing {expected}");
         }
@@ -1756,6 +1770,7 @@ mod tests {
             "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub, author_sub, club_id) VALUES ('2026-12-19T00:00:00Z', 7074000, 'VE3ABC', 'sub-1', 'sub-1', 1)",
             "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub, author_sub) VALUES ('2026-12-19T01:00:00Z', 14074000.5, 'VE3XYZ', 'local', 'local')",
             "INSERT INTO notifications (user_sub, kind, title, club_id, created_at) VALUES ('sub-1', 'club', 'hi', 1, 1)",
+            "INSERT INTO user_home_locations (user_sub, label, latitude, longitude, updated_at) VALUES ('sub-1', 'Mine', 43.6532, -79.3832, 1)",
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
@@ -1775,6 +1790,7 @@ mod tests {
         assert_eq!(count("log_entries"), 2);
         assert_eq!(count("clubs"), 1);
         assert_eq!(count("home_location"), 1);
+        assert_eq!(count("user_home_locations"), 1);
 
         let pool = crate::db::connect_url(
             &target.url,

@@ -3,11 +3,13 @@
 	import { page } from '$app/state';
 	import {
 		fetchCountries,
+		fetchHome,
 		fetchPersonalLog,
 		fetchNotable,
 		fetchReferences,
 		type Country,
 		type ExternalReference,
+		type HomeLocation,
 		type LogEntry,
 		type NotableFrequency
 	} from '../../lib/api';
@@ -65,16 +67,17 @@
 
 	interface MapPin {
 		key: string;
-		kind: 'notable' | 'log' | 'adhoc';
+		kind: 'notable' | 'log' | 'adhoc' | 'home';
 		label: string;
 		latitude: number;
 		longitude: number;
 		search: string;
 		notable?: NotableFrequency;
 		entry?: LogEntry;
+		home?: HomeLocation;
 	}
 
-	const PIN_COLORS = { notable: '#fbbf24', log: '#f472b6', adhoc: '#e2e8f0' };
+	const PIN_COLORS = { notable: '#fbbf24', log: '#f472b6', adhoc: '#e2e8f0', home: '#22d3ee' };
 
 	let selected = $state(2);
 	let references = $state<ExternalReference[]>([]);
@@ -83,6 +86,8 @@
 	let error = $state('');
 	let showNotable = $state(true);
 	let showLog = $state(true);
+	let showHome = $state(true);
+	let home = $state<HomeLocation | null>(null);
 	let showRetired = $state(false);
 	let pinSearch = $state('');
 	let selectedPinKey = $state<string | null>(null);
@@ -157,6 +162,22 @@
 	}
 
 	const allPins = $derived<MapPin[]>([
+		...(home
+			? [
+					{
+						key: 'home',
+						kind: 'home' as const,
+						label:
+							home.source === 'personal'
+								? `My home — ${home.label || home.grid}`
+								: `Instance default home — ${home.label || home.grid}`,
+						latitude: home.latitude,
+						longitude: home.longitude,
+						search: `home ${home.label} ${home.grid}`.toLowerCase(),
+						home
+					}
+				]
+			: []),
 		...notable
 			.filter((n) => n.latitude !== null && n.longitude !== null)
 			.map((n) => ({
@@ -204,8 +225,10 @@
 		url.searchParams.delete('log');
 		url.searchParams.delete('pin');
 		url.searchParams.delete('label');
+		url.searchParams.delete('home');
 		if (pin.kind === 'notable' && pin.notable) url.searchParams.set('notable', pin.notable.slug);
 		if (pin.kind === 'log' && pin.entry) url.searchParams.set('log', String(pin.entry.id));
+		if (pin.kind === 'home') url.searchParams.set('home', '1');
 		if (pin.kind === 'adhoc') {
 			url.searchParams.set('pin', `${pin.latitude},${pin.longitude}`);
 			url.searchParams.set('label', pin.label);
@@ -236,11 +259,12 @@
 			}
 		}
 		try {
-			[references, notable, entries, countries] = await Promise.all([
+			[references, notable, entries, countries, home] = await Promise.all([
 				fetchReferences(),
 				fetchNotable(),
 				fetchPersonalLog(),
-				fetchCountries()
+				fetchCountries(),
+				fetchHome()
 			]);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
@@ -248,10 +272,16 @@
 		}
 		// Pin deep links: ensure the target layer is visible, then
 		// select (highlight + open the card for) that pin.
+		if (params.get('home') && home) {
+			showHome = true;
+			selectedPinKey = 'home';
+		}
 		const notableSlug = params.get('notable');
 		const logId = params.get('log');
 		const pinParam = params.get('pin');
-		if (notableSlug) {
+		if (selectedPinKey === 'home') {
+			// home deep link already selected above
+		} else if (notableSlug) {
 			showNotable = true;
 			showRetired = true; // deep link to a retired pin must reveal it
 			if (allPins.some((p) => p.key === `notable:${notableSlug}`)) {
@@ -295,7 +325,8 @@
 	a European band chart will lie to you in Canada. Click a region on the map (or below) to
 	highlight it and drill in to country borders; click a country for its regulator and allocation notes. Boundaries are schematic; the legal definitions are in ITU Radio Regulations
 	Article 5. <strong>Canada is Region 2.</strong> Pins mark approximate transmitter locations for
-	notable stations and coordinates from your own logbook — click one for details.
+	notable stations, coordinates from your own logbook, and your effective home location (personal,
+	or the instance default you inherit) — click one for details.
 </p>
 
 <section class="panel map-panel">
@@ -309,6 +340,13 @@
 			<input type="checkbox" bind:checked={showRetired} />
 			Show retired
 		</label>
+		{#if home}
+			<label>
+				<input type="checkbox" bind:checked={showHome} />
+				<span class="dot" style="background:{PIN_COLORS.home}"></span>
+				{home.source === 'personal' ? 'My home' : 'Default home'} ({home.grid})
+			</label>
+		{/if}
 		<label>
 			<input type="checkbox" bind:checked={showLog} />
 			<span class="dot" style="background:{PIN_COLORS.log}"></span>
@@ -468,6 +506,22 @@
 				<p class="pin-actions">
 					<a class="btn" href={tuneUrl(e.freq_hz)}>Tune Scope</a>
 					<a class="btn" href="/logbook">Station Logbook</a>
+				</p>
+			{:else if selectedPin.home}
+				{@const h = selectedPin.home}
+				<h3>
+					<span class="dot" style="background:{PIN_COLORS.home}"></span>
+					{h.source === 'personal' ? 'My home' : 'Instance default home'} — {h.label || h.grid}
+				</h3>
+				<p class="muted">
+					{fmtCoordinate(selectedPin.latitude, selectedPin.longitude)} · grid {h.grid}
+					{#if h.source === 'default'}
+						<br />You inherit this default because you have not set a personal home.
+					{/if}
+				</p>
+				<p class="pin-actions">
+					<a class="btn" href="/home">Edit my home location</a>
+					<a class="btn" href="/repeaters">Repeaters from here</a>
 				</p>
 			{:else}
 				<h3>{selectedPin.label}</h3>
