@@ -6,6 +6,7 @@
 	// the profile screen. See PATTERNS.md.
 	import { page } from '$app/state';
 	import { auth, currentUser, isJanus, logout } from './auth.svelte';
+	import NotificationBell from './NotificationBell.svelte';
 
 	let menuOpen = $state(false);
 	let menuEl = $state<HTMLElement | null>(null);
@@ -43,6 +44,8 @@
 
 {#if isJanus()}
 	{#if user}
+		<div class="chip-area">
+		<NotificationBell />
 		<div class="user-menu" bind:this={menuEl}>
 			<button
 				class="user-chip"
@@ -62,6 +65,9 @@
 			{#if menuOpen}
 				<div class="user-dropdown" role="menu">
 					<a role="menuitem" href="/logbook">My logbook</a>
+					<a role="menuitem" href="/home">My home location</a>
+					<a role="menuitem" href="/clubs">My clubs</a>
+					<a role="menuitem" href="/api-docs">Logbook API</a>
 					<a role="menuitem" href="{issuer}/profile">Profile</a>
 					<a role="menuitem" href="{issuer}/profile#api-keys">API keys</a>
 					<a role="menuitem" href="{issuer}/sessions">Sessions</a>
@@ -70,12 +76,18 @@
 				</div>
 			{/if}
 		</div>
+		</div>
 	{:else if auth.loaded}
 		<a class="btn primary" href="/auth/login">Log in</a>
 	{/if}
 {/if}
 
 <style>
+	.chip-area {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
 	.user-menu {
 		position: relative;
 	}

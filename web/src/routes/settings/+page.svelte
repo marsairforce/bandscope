@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
+	import HomeLocationForm from '../../lib/HomeLocationForm.svelte';
 	import {
 		GLOSSARY_CATEGORIES,
 		NOTABLE_CATEGORIES,
@@ -19,7 +20,7 @@
 		fetchCodes,
 		fetchCollections,
 		fetchGlossary,
-		fetchHome,
+		fetchDefaultHome,
 		fetchNotable,
 		fetchReferences,
 		fetchRepeaters,
@@ -31,6 +32,9 @@
 		restoreNotable,
 		restoreRepeater,
 		setHome,
+		backendMigrate,
+		backendTest,
+		fetchBackendStatus,
 		settingsExport,
 		settingsReload,
 		settingsReset,
@@ -43,11 +47,14 @@
 		type CodeInput,
 		type CodeKind,
 		type CollectionDiff,
+		type BackendMigrationResult,
+		type BackendStatus,
 		type CollectionStatus,
 		type GlossaryCategory,
 		type GlossaryInput,
 		type ExternalReference,
 		type GlossaryTerm,
+		type HomeInput,
 		type HomeLocation,
 		type NotableCategory,
 		type NotableFrequency,
@@ -73,7 +80,6 @@
 	let editingTerm = $state<string | null>(null);
 	let termForm = $state<GlossaryInput>(blankTermForm());
 	let home = $state<HomeLocation | null>(null);
-	let homeForm = $state({ label: '', latitude: null as number | null, longitude: null as number | null, grid: '' });
 	let editingRepeater = $state<string | null>(null);
 	let repeaterForm = $state<RepeaterInput>(blankRepeaterForm());
 	let error = $state('');
@@ -148,22 +154,21 @@
 			fetchGlossary(true),
 			fetchCodes(true),
 			fetchReferences(true),
-			fetchHome()
+			fetchDefaultHome()
 		]);
-		if (home) {
-			homeForm = { label: home.label, latitude: home.latitude, longitude: home.longitude, grid: home.grid };
-		}
 	}
 
-	async function saveHome() {
+	async function saveDefaultHome(input: HomeInput) {
 		await run(async () => {
-			const saved = await setHome({
-				label: homeForm.label,
-				latitude: homeForm.latitude,
-				longitude: homeForm.longitude,
-				grid: homeForm.grid.trim() ? homeForm.grid.trim() : null
-			});
-			return `Home set to ${saved.label || saved.grid} (${saved.latitude.toFixed(4)}, ${saved.longitude.toFixed(4)}, grid ${saved.grid}). Stored only in the local database.`;
+			const saved = await setHome(input);
+			return `Default home set to ${saved.label || saved.grid} (${saved.latitude.toFixed(4)}, ${saved.longitude.toFixed(4)}, grid ${saved.grid})${saved.is_public ? ' — public reference point' : ''}. Users without a personal home inherit it.`;
+		});
+	}
+
+	async function clearDefaultHome() {
+		await run(async () => {
+			await clearHome();
+			return 'Default home location cleared. Personal homes are untouched.';
 		});
 	}
 
@@ -306,9 +311,53 @@
 		});
 	}
 
+	// Side-panel sections, Janus profile style: hash deep-links,
+	// roving-tabindex keyboard nav, one panel visible at a time.
+	const sections = [
+		{ id: 'home', label: 'Default home location' },
+		{ id: 'collections', label: 'Collections' },
+		{ id: 'notable', label: 'Notable frequencies' },
+		{ id: 'glossary', label: 'Glossary' },
+		{ id: 'repeaters', label: 'Repeaters' },
+		{ id: 'codes', label: 'Codes' },
+		{ id: 'links', label: 'External links' },
+		{ id: 'database', label: 'Database backend' }
+	] as const;
+	type SectionId = (typeof sections)[number]['id'];
+	let activeSection = $state<SectionId>('collections');
+
+	function sectionFromHash(): SectionId {
+		const h = location.hash.replace('#', '');
+		return sections.some((x) => x.id === h) ? (h as SectionId) : 'collections';
+	}
+	function selectSection(id: SectionId, focus = false) {
+		activeSection = id;
+		history.replaceState(null, '', `#${id}`);
+		if (focus) document.getElementById(`settings-tab-${id}`)?.focus();
+	}
+	function onSectionKeydown(e: KeyboardEvent, index: number) {
+		let next: number | null = null;
+		if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (index + 1) % sections.length;
+		else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft')
+			next = (index - 1 + sections.length) % sections.length;
+		else if (e.key === 'Home') next = 0;
+		else if (e.key === 'End') next = sections.length - 1;
+		if (next !== null) {
+			e.preventDefault();
+			selectSection(sections[next].id, true);
+		}
+	}
+
 	onMount(async () => {
+		activeSection = sectionFromHash();
+		addEventListener('hashchange', () => (activeSection = sectionFromHash()));
+		// Settings data is admin-only: anonymous and non-admin
+		// visitors get the login wall, not a pile of 401s.
+		await ensureAuth();
+		if (!isAdmin()) return;
 		try {
 			await refresh();
+			await refreshBackendStatus();
 		} catch (e) {
 			error = String(e);
 		}
@@ -405,6 +454,91 @@
 		});
 	}
 
+	// ---- backend migration wizard ----
+	// Move Bandscope's data to a different database (typically
+	// SQLite -> your own PostgreSQL). The wizard tests and
+	// migrates, then shows the DATABASE_URL to put in the
+	// environment; Bandscope never writes .env itself (in
+	// Kubernetes that value is a Helm secret). Sessions do not
+	// migrate: everyone logs in again on the new backend.
+	let backendStatus = $state<BackendStatus | null>(null);
+	let backendBusy = $state('');
+	let backendError = $state('');
+	let backendTestResult = $state('');
+	let backendResult = $state<BackendMigrationResult | null>(null);
+	let backendReveal = $state(false);
+	let backendCopied = $state(false);
+	let backendForm = $state({
+		kind: 'postgres' as 'postgres' | 'sqlite',
+		host: 'host.docker.internal',
+		port: 5432,
+		database: 'app_dev',
+		// Dedicated schema inside the database, for shared-database
+		// deployments (e.g. database app_dev, schema bandscope).
+		// Bandscope only ever inspects/wipes inside this schema.
+		// Blank = public.
+		schema: 'bandscope',
+		username: 'bandscope',
+		password: '',
+		sqlite_path: '/app/db/bandscope.db'
+	});
+	let backendWipe = $state(false);
+	let backendConfirm = $state('');
+
+	async function refreshBackendStatus() {
+		try {
+			backendStatus = await fetchBackendStatus();
+		} catch {
+			backendStatus = null;
+		}
+	}
+
+	async function backendTestConnect() {
+		backendError = '';
+		backendTestResult = '';
+		backendResult = null;
+		backendBusy = 'test';
+		try {
+			const r = await backendTest({ ...backendForm, port: Number(backendForm.port) });
+			backendTestResult = `Connection OK: ${r.target}`;
+		} catch (e) {
+			backendError = e instanceof Error ? e.message : String(e);
+		} finally {
+			backendBusy = '';
+		}
+	}
+
+	async function backendRunMigrate() {
+		backendError = '';
+		backendTestResult = '';
+		backendResult = null;
+		backendReveal = false;
+		backendCopied = false;
+		backendBusy = 'migrate';
+		try {
+			backendResult = await backendMigrate(
+				{ ...backendForm, port: Number(backendForm.port) },
+				backendWipe,
+				backendConfirm
+			);
+			// Target credentials have done their job; don't keep
+			// them sitting in the form.
+			backendForm.password = '';
+			backendConfirm = '';
+			await refreshBackendStatus();
+		} catch (e) {
+			backendError = e instanceof Error ? e.message : String(e);
+		} finally {
+			backendBusy = '';
+		}
+	}
+
+	async function backendCopyEnv() {
+		if (!backendResult) return;
+		await navigator.clipboard.writeText(backendResult.env_assignment);
+		backendCopied = true;
+	}
+
 	async function exportMode(collection: string, mode: 'overlay' | 'seed') {
 		await run(async () => {
 			const r = await settingsExport(collection, mode);
@@ -416,10 +550,20 @@
 	}
 </script>
 
-{#if auth.loaded && isJanus() && !isAdmin()}
-	<h1>Login required</h1>
-	<p class="muted">Settings are admin-only. Log in with an account holding the Bandscope admin role.</p>
-	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+{#if !auth.loaded}
+	<h1>Settings</h1>
+	<p class="muted">Loading…</p>
+{:else if isJanus() && !isAdmin()}
+	<h1>{currentUser() ? 'Admin role required' : 'Login required'}</h1>
+	<p class="muted">
+		Settings are admin-only.
+		{currentUser()
+			? 'Your account does not hold the Bandscope admin role.'
+			: 'Log in with an account holding the Bandscope admin role.'}
+	</p>
+	{#if !currentUser()}
+		<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+	{/if}
 {:else}
 
 <h1>Settings — data collections</h1>
@@ -432,50 +576,48 @@
 {#if error}<p class="error">{error}</p>{/if}
 {#if notice}<p class="notice">{notice}</p>{/if}
 
-<section class="panel">
-	<h2>Home location</h2>
-	<p class="muted small">
-		Where "local" is: distance, bearing, nearest-first sorting and the radius filter on the
-		Repeaters page compute from here. Stored only in the local database — never in seed or
-		overlay files. Give latitude/longitude, or a <a href="/glossary#maidenhead">Maidenhead grid</a> (its centre is used).
-	</p>
-	<form
-		class="edit-form"
-		onsubmit={(e) => {
-			e.preventDefault();
-			saveHome();
-		}}
-	>
-		<label>Label <input bind:value={homeForm.label} placeholder="Home" /></label>
-		<label>
-			Latitude
-			<input type="number" step="any" min="-90" max="90" bind:value={homeForm.latitude} placeholder="45.4215" />
-		</label>
-		<label>
-			Longitude
-			<input type="number" step="any" min="-180" max="180" bind:value={homeForm.longitude} placeholder="-75.6972" />
-		</label>
-		<label><a href="/glossary#maidenhead">Maidenhead grid</a> <input bind:value={homeForm.grid} placeholder="FN25ch" /></label>
-		<div class="wide">
-			<button class="primary" disabled={busy} type="submit">Save home</button>
-			{#if home}
-				<button
-					disabled={busy}
-					type="button"
-					onclick={() =>
-						run(async () => {
-							await clearHome();
-							homeForm = { label: '', latitude: null, longitude: null, grid: '' };
-							return 'Home location cleared.';
-						})}>Clear</button
-				>
-				<span class="muted small">Current: {home.label || home.grid} — {home.latitude.toFixed(4)}, {home.longitude.toFixed(4)} ({home.grid})</span>
-			{/if}
-		</div>
-	</form>
-</section>
+<div class="settings-layout">
+	<div class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+		{#each sections as sec, i (sec.id)}
+			<button
+				id="settings-tab-{sec.id}"
+				role="tab"
+				aria-selected={activeSection === sec.id}
+				aria-controls="settings-panel-{sec.id}"
+				tabindex={activeSection === sec.id ? 0 : -1}
+				class:active={activeSection === sec.id}
+				onclick={() => selectSection(sec.id)}
+				onkeydown={(e) => onSectionKeydown(e, i)}
+			>
+				{sec.label}
+			</button>
+		{/each}
+	</div>
+	<div class="settings-content">
 
-<section class="panel">
+<div class="panel" id="settings-panel-home" role="tabpanel" aria-labelledby="settings-tab-home" hidden={activeSection !== 'home'}>
+	<h2>Default home location</h2>
+	<p class="muted small">
+		The instance fallback for "local": users who have not set
+		<a href="/home">their own home location</a> inherit this for repeater distance/bearing,
+		nearest-first sorting, guide solar times and the regions map pin. It is not the admin's
+		personal home — set that under My home location like everyone else. Stored only in the local
+		database, never in seed or overlay files. Give latitude/longitude, or a
+		<a href="/glossary#maidenhead">Maidenhead grid</a> (its centre is used).
+	</p>
+	{#key home ? `${home.label}|${home.latitude}|${home.longitude}|${home.is_public}` : 'none'}
+		<HomeLocationForm
+			initial={home}
+			saveLabel="Save default home"
+			clearLabel="Clear default"
+			showPublic={true}
+			onSave={saveDefaultHome}
+			onClear={clearDefaultHome}
+		/>
+	{/key}
+</div>
+
+<div class="panel" id="settings-panel-collections" role="tabpanel" aria-labelledby="settings-tab-collections" hidden={activeSection !== 'collections'}>
 	<h2>Collections</h2>
 	<table>
 		<thead>
@@ -524,10 +666,10 @@
 		preparing a contribution. <strong>Reset</strong> is destructive: seed file only, overlay ignored.
 		To flatten an overlay into the seed file from the CLI: <span class="mono">bandscope apply-overlay</span>.
 	</p>
-</section>
+</div>
 
 {#if preview}
-	<section class="panel preview">
+	<section class="panel preview" hidden={activeSection !== 'collections'}>
 		<h2>Reload preview — {preview.collection}</h2>
 		<p>
 			{preview.diff.added.length} added, {preview.diff.updated.length} updated,
@@ -543,7 +685,7 @@
 	</section>
 {/if}
 
-<section class="panel">
+<div class="panel" id="settings-panel-notable" role="tabpanel" aria-labelledby="settings-tab-notable" hidden={activeSection !== 'notable'}>
 	<div class="head">
 		<h2>Notable frequencies</h2>
 		<button
@@ -636,9 +778,9 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-glossary" role="tabpanel" aria-labelledby="settings-tab-glossary" hidden={activeSection !== 'glossary'}>
 	<div class="head">
 		<h2>Glossary</h2>
 		<button
@@ -728,9 +870,9 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-repeaters" role="tabpanel" aria-labelledby="settings-tab-repeaters" hidden={activeSection !== 'repeaters'}>
 	<div class="head">
 		<h2>Repeaters</h2>
 		<button
@@ -839,9 +981,9 @@
 		</tbody>
 	</table>
 	{#if repeaters.length === 0}<p class="muted small">No repeaters yet — import or fetch some, or add one above.</p>{/if}
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-codes" role="tabpanel" aria-labelledby="settings-tab-codes" hidden={activeSection !== 'codes'}>
 	<div class="head">
 		<h2>Codes</h2>
 		<button class="primary" disabled={busy} onclick={() => { editingCode = 'new'; codeForm = blankCodeForm(); }}>Add code</button>
@@ -905,9 +1047,9 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-links" role="tabpanel" aria-labelledby="settings-tab-links" hidden={activeSection !== 'links'}>
 	<div class="head">
 		<h2>External links</h2>
 		<button class="primary" disabled={busy} onclick={() => { editingReference = 'new'; referenceForm = blankReferenceForm(); }}>Add link</button>
@@ -958,12 +1100,180 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
+
+
+<div class="panel" id="settings-panel-database" role="tabpanel" aria-labelledby="settings-tab-database" hidden={activeSection !== 'database'}>
+	<h2>Database backend</h2>
+	<p class="muted small">
+		Move Bandscope's data to a different database — typically from the SQLite starting point to
+		your own PostgreSQL. The wizard tests and migrates, then tells you what to update; Bandscope
+		never writes <span class="mono">.env</span> (in Kubernetes that value is a Helm secret).
+		Sessions do not migrate: everyone logs in again on the new backend. Seed and
+		<span class="mono">*-user.csv</span> overlay files are untouched, and Reload seed data keeps
+		working after the switch. CLI twin: <span class="mono">bandscope test-db / migrate-db</span>.
+	</p>
+	{#if backendStatus}
+		<p>
+			<strong>Current backend:</strong> <span class="mono">{backendStatus.current.display}</span>
+			{#if backendStatus.maintenance}<span class="badge dirty">maintenance mode</span>{/if}
+		</p>
+	{/if}
+	{#if backendError}<p class="error">{backendError}</p>{/if}
+	{#if backendTestResult}<p class="notice">{backendTestResult}</p>{/if}
+	<form
+		class="edit-form"
+		onsubmit={(e) => {
+			e.preventDefault();
+			backendRunMigrate();
+		}}
+	>
+		<label>
+			Database type
+			<select bind:value={backendForm.kind}>
+				<option value="postgres">PostgreSQL (your own server)</option>
+				<option value="sqlite">SQLite file</option>
+			</select>
+		</label>
+		{#if backendForm.kind === 'postgres'}
+			<label>Host <input bind:value={backendForm.host} autocomplete="off" /></label>
+			<label>Port <input type="number" bind:value={backendForm.port} /></label>
+			<label>Database name <input bind:value={backendForm.database} autocomplete="off" /></label>
+			<label>
+				Schema (inside the database; blank = public)
+				<input bind:value={backendForm.schema} autocomplete="off" />
+			</label>
+			<label>Username <input bind:value={backendForm.username} autocomplete="off" /></label>
+			<label>
+				Password
+				<input type="password" bind:value={backendForm.password} autocomplete="new-password" />
+			</label>
+			<p class="muted small wide">
+				From inside Docker, <span class="mono">host.docker.internal</span> reaches PostgreSQL
+				running on the host. The database and user must already exist. Least privilege: have a
+				Postgres admin pre-create the schema owned by the app user
+				(<span class="mono">CREATE SCHEMA bandscope AUTHORIZATION bandscope;</span>) — then the
+				app user needs only CONNECT on the database plus ownership of its schema, nothing
+				more, and Bandscope only ever touches tables inside it, safe in a shared database
+				like <span class="mono">app_dev</span>. (If the schema is missing, Migrate can create
+				it only when the app user also has CREATE on the database.)
+			</p>
+		{:else}
+			<label class="wide">
+				SQLite file path (inside the container / on the server)
+				<input bind:value={backendForm.sqlite_path} autocomplete="off" />
+			</label>
+		{/if}
+		<label class="wide">
+			<span>
+				<input type="checkbox" bind:checked={backendWipe} style="width:auto" />
+				Wipe the target first if it is non-empty (destroys its data)
+			</span>
+		</label>
+		{#if backendWipe}
+			<label>
+				Type WIPE to confirm
+				<input bind:value={backendConfirm} autocomplete="off" placeholder="WIPE" />
+			</label>
+		{/if}
+		<div class="wide">
+			<button type="button" disabled={backendBusy !== ''} onclick={backendTestConnect}>
+				{backendBusy === 'test' ? 'Testing…' : 'Test connect'}
+			</button>
+			<button
+				class="primary"
+				type="submit"
+				disabled={backendBusy !== '' || (backendWipe && backendConfirm.trim() !== 'WIPE')}
+			>
+				{backendBusy === 'migrate' ? 'Migrating… (writes paused)' : 'Migrate'}
+			</button>
+		</div>
+		<p class="muted small wide">
+			Migration pauses writes (maintenance mode, 503) while it copies, verifies row counts, and
+			leaves the old database untouched as a fallback. A non-empty target is refused unless you
+			confirm the wipe above.
+		</p>
+	</form>
+	{#if backendResult}
+		<h3>Database migration complete</h3>
+		<p>Copied to <span class="mono">{backendResult.target}</span>:</p>
+		<table>
+			<thead><tr><th>Table</th><th>Rows</th></tr></thead>
+			<tbody>
+				{#each backendResult.counts as c (c.table)}
+					<tr><td class="mono">{c.table}</td><td>{c.rows}</td></tr>
+				{/each}
+			</tbody>
+		</table>
+		<p>Please update your environment to:</p>
+		<pre class="secret">{backendReveal
+				? backendResult.env_assignment
+				: backendResult.env_assignment_masked}</pre>
+		<div>
+			<button type="button" onclick={() => (backendReveal = !backendReveal)}>
+				{backendReveal ? 'Hide' : 'Reveal'}
+			</button>
+			<button type="button" onclick={backendCopyEnv}>
+				{backendCopied ? 'Copied ✓' : 'Copy'}
+			</button>
+		</div>
+		<ul class="muted small">
+			{#each backendResult.warnings as w (w)}
+				<li>{w}</li>
+			{/each}
+		</ul>
+	{/if}
+</div>
+
+	</div>
+</div>
 
 {/if}
 
 <style>
-	section {
+	.settings-layout {
+		display: grid;
+		grid-template-columns: 220px minmax(0, 1fr);
+		gap: 1.25rem;
+		align-items: start;
+	}
+	.settings-nav {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		position: sticky;
+		top: 1rem;
+	}
+	.settings-nav button {
+		text-align: left;
+	}
+	.settings-nav button.active {
+		background: var(--accent-dark);
+		border-color: var(--accent);
+		color: #a5f3fc;
+		font-weight: 600;
+	}
+	.settings-content {
+		min-width: 0;
+	}
+	.settings-content [hidden] {
+		display: none;
+	}
+	@media (max-width: 820px) {
+		.settings-layout {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.settings-nav {
+			flex-direction: row;
+			overflow-x: auto;
+			position: static;
+			padding-bottom: 0.25rem;
+		}
+		.settings-nav button {
+			white-space: nowrap;
+		}
+	}
+	.settings-content .panel {
 		margin-bottom: 1.25rem;
 	}
 	.head {
@@ -1024,6 +1334,13 @@
 	}
 	.edit-form .wide {
 		grid-column: 1 / -1;
+	}
+	.secret {
+		white-space: pre-wrap;
+		word-break: break-all;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 0.6rem 0.8rem;
 	}
 	button.danger {
 		color: var(--danger);

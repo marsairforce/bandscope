@@ -1,18 +1,25 @@
 <script lang="ts">
-	import { auth, currentUser, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
 	import { onMount } from 'svelte';
 	import {
-		fetchHome,
+		clearMyHome,
+		fetchMyHome,
 		fetchRepeaters,
 		importRepeaters,
+		setMyHome,
+		type HomeInput,
 		type HomeLocation,
+		type MyHomeState,
 		type Repeater
 	} from '../../lib/api';
+	import HomeLocationForm from '../../lib/HomeLocationForm.svelte';
 	import { explorerUrl, tuneUrl } from '../../lib/deeplink';
 	import { modeChips, modeUrl } from '../../lib/links';
 
 	let repeaters = $state<Repeater[]>([]);
 	let home = $state<HomeLocation | null>(null);
+	let homeState = $state<MyHomeState | null>(null);
+	let showHomeForm = $state(false);
 	let loadError = $state('');
 	let notice = $state('');
 	let busy = $state(false);
@@ -27,10 +34,31 @@
 	let search = $state('');
 
 	async function refresh() {
-		[repeaters, home] = await Promise.all([fetchRepeaters(), fetchHome()]);
+		[repeaters, homeState] = await Promise.all([fetchRepeaters(), fetchMyHome()]);
+		home = homeState.effective;
+	}
+
+	async function saveMyHome(input: HomeInput) {
+		homeState = await setMyHome(input);
+		home = homeState.effective;
+		showHomeForm = false;
+		notice = `My home set to ${home?.label || home?.grid} — distances recomputed from there.`;
+		repeaters = await fetchRepeaters();
+	}
+
+	async function clearMyHomeHere() {
+		homeState = await clearMyHome();
+		home = homeState.effective;
+		showHomeForm = false;
+		notice = home
+			? `Personal home cleared — distances now use the instance default (${home.label || home.grid}).`
+			: 'Personal home cleared; no instance default is set.';
+		repeaters = await fetchRepeaters();
 	}
 
 	onMount(async () => {
+		await ensureAuth();
+		if (!canUsePersonal()) return;
 		try {
 			await refresh();
 		} catch (e) {
@@ -239,13 +267,39 @@
 
 	<p class="muted small">
 		{#if home}
-			Home: <strong>{home.label || home.grid}</strong> ({home.grid}) — sorted nearest first.
+			{home.source === 'personal' ? 'My home' : 'Instance default home'}:
+			<strong>{home.label || home.grid}</strong> ({home.grid}) — sorted nearest first.
+			{#if home.source === 'default'}Set your own to override it for your distances.{/if}
 		{:else}
-			No home location set: <a href="/settings">set it in Settings</a> for distance, bearing,
-			nearest-first sorting and the radius filter.
+			No home location set: set yours for distance, bearing, nearest-first sorting and the
+			radius filter.
 		{/if}
+		<button type="button" onclick={() => (showHomeForm = !showHomeForm)}>
+			{showHomeForm ? 'Close' : 'Edit my home location'}
+		</button>
 		Showing {visible.length} of {repeaters.length} repeaters.
 	</p>
+
+	{#if showHomeForm && homeState}
+		<div class="home-editor">
+			<p class="muted small">
+				Your personal home, visible only to you. Clearing it falls back to the instance
+				default{homeState.default
+					? ` (${homeState.default.label || homeState.default.grid})`
+					: ' (none set)'}.
+				Full page: <a href="/home">My home location</a>.
+			</p>
+			{#key homeState.personal ? `${homeState.personal.label}|${homeState.personal.latitude}|${homeState.personal.longitude}` : 'none'}
+				<HomeLocationForm
+					initial={homeState.personal}
+					saveLabel="Save my home"
+					clearLabel="Clear my home"
+					onSave={saveMyHome}
+					onClear={clearMyHomeHere}
+				/>
+			{/key}
+		</div>
+	{/if}
 
 	<div class="actions">
 		<label class="btn">
@@ -326,6 +380,12 @@
 		flex-direction: row;
 		align-items: center;
 		padding-bottom: 0.45rem;
+	}
+	.home-editor {
+		border: 1px solid var(--border);
+		border-radius: 0.6rem;
+		padding: 0.9rem;
+		margin-bottom: 1rem;
 	}
 	.actions {
 		display: flex;

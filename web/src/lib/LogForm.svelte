@@ -9,11 +9,13 @@
 		/** Prefill for a new entry (from the VFO). */
 		prefill?: Partial<LogInput>;
 		receivers?: string[];
+		/** Override where the entry goes (club logbook); default personal. */
+		save?: (input: LogInput, entry: LogEntry | null) => Promise<LogEntry>;
 		onsaved: (entry: LogEntry) => void;
 		oncancel: () => void;
 	}
 
-	let { entry = null, prefill = {}, receivers = [], onsaved, oncancel }: Props = $props();
+	let { entry = null, prefill = {}, receivers = [], save, onsaved, oncancel }: Props = $props();
 
 	const MODES = ['SSB', 'USB', 'LSB', 'CW', 'AM', 'FM', 'FT8', 'FT4', 'RTTY', 'PSK31', 'SSTV', 'Packet', 'DMR', 'Other'];
 
@@ -79,7 +81,11 @@
 		};
 		saving = true;
 		try {
-			const saved = entry ? await updateLog(entry.id, input) : await createLog(input);
+			const saved = save
+				? await save(input, entry)
+				: entry
+					? await updateLog(entry.id, input)
+					: await createLog(input);
 			onsaved(saved);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);

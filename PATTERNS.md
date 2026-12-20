@@ -362,3 +362,208 @@ out. No app duplicates the profile screen; Janus owns identity.
 **Where used.** Janus (origin), Bandscope `feat/janus-auth` (second
 copy). Periodic Lab later copies; widget-bank extraction still
 waits for the pattern to repeat enough to be evidence.
+
+## 2026-12-19 — Clubs: app-local groups keyed on sub, share-per-club
+
+**Pattern.** Groups are the app's own side tables keyed on the Janus
+`sub` (USER-MODEL rule: Janus knows identity, the app knows what a
+club is). One owner (creator; manages membership, cannot leave —
+delete instead, no transfer machinery until someone needs it),
+members active/inactive with a human member-since date, join
+requests approved by the owner, direct add from the `app_users`
+picker. Sharing is a flag on the *membership row*, per club,
+default off: sharing your personal logbook with one club says
+nothing about another, and going inactive pauses sharing in both
+directions. Logbook rows carry `club_id` (NULL = personal) +
+`author_sub`, with `owner_sub = author` always naming a person;
+every personal query filters `club_id IS NULL` or club rows leak
+into the author's personal log. Visibility: club info discoverable
+by any logged-in user (you cannot ask to join what you cannot
+see), club log + shared logs active-member-only with 404 no-leak,
+share flags visible only inside the club. Standalone mode answers
+403 and hides the UI rather than faking a one-person membership
+model.
+
+**Where used.** Bandscope `feat/clubs-logbook-api` Phase B
+(migration 014, `src/clubs.rs`, `/clubs`, logbook scope switcher).
+
+**Divergence.** No club roles beyond owner/member, no ownership
+transfer, no club API keys — deliberately minimal until real clubs
+ask. Periodic Lab has no groups; if it grows them, this shape
+(side tables on sub, per-group share opt-in) is the copy source.
+
+## 2026-12-19 — Logbook API: introspected API keys, scopes from app roles
+
+**Pattern.** A consumer app exposes a personal-data API under
+`/api/v1/...` authenticated by Janus personal API keys: Bearer
+`janus_...`, verified server-to-server via `POST /oauth/introspect`
+with the app's client secret as Basic auth, `client_id` checked
+against ours, `api` role required. Read vs write scope rides on
+the ordinary app roles (`api`+`read`/`login` = GET only,
+`api`+`edit`/`admin` = write, `api` alone = nothing) — no separate
+scope vocabulary to keep in sync with Janus. Positive
+introspection results cache 60 s keyed by the key's SHA-256 (never
+the key; never logged), so revocation lags up to a minute —
+documented in the API docs, the honest trade for not calling Janus
+per request. A session cookie also works on the same endpoints
+(user acts as themself, no `api` role, CSRF still enforced);
+bearer requests skip CSRF because a key is not ambient authority.
+Classification in the auth middleware marks `/api/v1/` handler-
+enforced (it cannot introspect), and a fixed-window limiter
+(120/min, 429 + Retry-After) runs *before* introspection. Bearer
+requests draw on both a per-key bucket and a per-client-IP bucket
+(X-Real-IP, else the last X-Forwarded-For hop nginx appended,
+else the TCP peer): a per-key bucket alone lets rotating bad keys
+amplify into Janus, which is the flood that matters. Session
+requests limit per user, anonymous per IP. The CSRF exemption for
+bearer keys applies only to `/api/v1/` with a non-empty token —
+a stray Authorization header must not disarm CSRF on cookie-
+authenticated writes elsewhere. Janus server-to-server calls use
+one shared HTTP client with a 5 s timeout, so a blackholed
+internal URL yields the documented 502 instead of hanging.
+Standalone mode leaves the API open like everything else
+standalone, and says so loudly in the docs. ADIF import dedupes on
+callsign+datetime+band+mode and reports imported/skipped/errors
+per record instead of failing the batch.
+
+**Where used.** Bandscope `feat/clubs-logbook-api` Phase C
+(`src/logbook_api.rs`, `/api-docs`, mock-Janus introspection tests).
+
+**Divergence.** Personal logbook only; club logbooks excluded (a
+club credential is a different design). Periodic Lab copying this
+gets the introspection/cache/limiter shape from `auth.rs`; extract
+on the third consumer, per the standing rule.
+
+## 2026-12-19 — Notifications: app-local inbox, bell beside the chip
+
+**Pattern.** Events worth surfacing outside the page where they
+happened become per-recipient rows in the app's own DB, keyed on the
+Janus `sub` (same side-table rule as clubs): kind, title/body/link
+snapshots, actor sub + name snapshot, related entity id
+(`ON DELETE SET NULL` so the notice outlives its subject), `read_at`,
+`created_at`. Links are internal paths validated at insert — a
+notification must never become an open-redirect vector. Self-actions
+never notify the actor. Privacy choices never notify anyone (club
+share toggles): a notification is a broadcast, so only events the
+recipient is entitled to know about become rows. API is
+recipient-scoped throughout — another user's notification id is a
+404, no-leak — with list pagination + unread count, mark one/all
+read (idempotent), delete own. UI: bell with unread badge (99+ cap)
+immediately left of the user chip, dropdown inbox, click marks read
+then navigates (awaited, so the POST cannot race page unload),
+keyboard accessible (Escape closes, native tab order), modest
+polling — 60 s, on focus/visibility, and a window event after
+actions that can generate notifications; no websockets for an inbox.
+Standalone mode: empty inbox, bell hidden — a single local user has
+nobody to notify them, and faking it would be a second model.
+
+**Where used.** Bandscope `feat/clubs-logbook-api` (migration 015,
+`src/notifications.rs`, `NotificationBell.svelte`): club join
+requested -> owner; approved/declined -> requester; added/removed/
+deactivated/reactivated -> affected member; member left -> owner;
+club deleted -> members.
+
+**Divergence.** No email/push delivery, no preferences, no
+cross-app inbox in Janus — each app notifies about its own events,
+and Janus stays identity-only. If a second app grows a bell, this
+table/API/component shape is the copy source; a fleet-wide inbox
+would be a Janus design conversation, not an accident.
+
+## 2026-12-19 — Change-backend wizard, second copy (Bandscope)
+
+**Pattern.** Janus Phase 1.5's backend migration (test, migrate,
+tell) copied to Bandscope with the divergences its data forces:
+column kinds are Int/Text/**Real** (freq_hz, lat/lon — PG side
+DOUBLE PRECISION, since REAL is float4 and would lose Hz
+precision and break f64 decode through the Any driver);
+migrations split into `migrations/sqlite/` (original files moved,
+checksums unchanged) + `migrations/postgres/` (identity PKs,
+BIGINT) at identical versions; all queries converted to the
+portable subset (`?` → `$n`, `last_insert_rowid()` → `RETURNING
+id`, `COLLATE NOCASE` → `lower()`); env is `DATABASE_URL` +
+`BANDSCOPE_DB_SCHEMA` (named after `JANUS_DB_SCHEMA`); compose
+passes both through and still has **no** Postgres service.
+Exclusions: `sessions` + `auth_flows` (ephemeral); everything
+durable copies as-is, overlay files untouched, Reload keeps
+working after the switch. CLI twin `test-db` / `migrate-db`
+shares `src/backend.rs` with the wizard, as in Janus.
+
+**Where used.** Bandscope `feat/clubs-logbook-api`
+(`src/db.rs`, `src/backend.rs`, Settings "Database backend"
+panel). Gating is Travis's call (2026-12-19): wizard on the
+Settings page; standalone's implicit local user can run it,
+Janus mode requires the app admin role — which falls out of the
+existing `/api/settings/` → Admin middleware classification, no
+new auth code. No password re-entry (Bandscope has no local
+password; identity is Janus's): admin role + CSRF + attempt rate
+limiting (10/15 min per admin+IP) is the control. Maintenance
+mode blocks writes + `/auth/` (503) during the copy but lets
+reads and the status poll through — Janus blocks everything;
+Bandscope's public-read half has no reason to go dark, and the
+source is unchanged until restart.
+
+**Divergence / lessons carried over.** Existence-first schema
+probe (`pg_namespace`, `::text`/`::int` casts for the Any
+driver), schema-scoped non-empty check and wipe, single-connection
+probe before pool (real error vs pool timeout), categorized
+errors with scrubbed detail, typed WIPE, sequence reset via
+`setval(pg_get_serial_sequence(...))::bigint`, app never writes
+`.env`. New here: `:memory:` SQLite migrates on the real pool
+(the throwaway migration pool would migrate a vanishing
+database); test pools are unique temp files for the same reason.
+Audit fixes (2026-12-19): the source is read fully into memory
+BEFORE the target is connected/inspected/wiped (a source-read
+failure after a confirmed wipe must not destroy the target, let
+alone an aliased only copy — regression-tested); the
+target-is-current guard compares normalized identity (default
+port, host case/localhost spellings, blank schema = public,
+canonicalized SQLite path), never display strings; `search_path`
+is always pinned (blank schema = `public`, no `, public`
+fallthrough — Postgres's `"$user",public` default could land
+tables in a user-named schema inspect/wipe never look in); the
+non-empty row count is schema-qualified and its error propagates
+instead of reading as 0.
+SQLite→SQLite copy is integration-tested (all durable tables,
+exclusions, WIPE guard, gating matrix, maintenance); the real
+Postgres run is the operator's, as with Janus. Adding a table or
+column means extending the `TABLES` spec in `src/backend.rs` in
+the same commit — a spec test pins the exclusion list.
+
+## Settings side-panel sections
+
+**Pattern.** A settings page with many cards becomes a left
+side-panel nav (Janus profile style): one section visible at a
+time, hash deep-link per section (`/settings#database`), roving
+tabindex with arrow/Home/End keys, active state, sticky nav that
+collapses to a horizontal scroll row on narrow screens. Panels
+stay mounted (`hidden`), so in-progress form state survives
+section switches. Non-admins get a login/admin-required wall,
+never broken panels; auth loading shows a plain loading state.
+
+**Where used.** Janus profile page (origin); Bandscope Settings
+(home, collections, notable, glossary, repeaters, codes, links,
+database) 2026-12-19.
+
+## Personal vs instance settings: home location
+
+**Pattern.** A setting that describes the *viewer* is personal
+data, not an admin setting, even when the first version had one
+user and one row. Shape: per-user row keyed on `sub` (standalone
+`local`), an instance default as fallback, effective = personal ??
+default, and the UI labels which layer answered (`source`) so an
+inherited default never masquerades as the viewer's own choice.
+Clearing the personal value falls back instead of losing the
+feature. The pre-existing singleton becomes the default, preserved
+as-is; nobody's data moves and nobody is forced to re-enter it.
+Privacy does not widen on rename: a formerly private value stays
+private unless an admin explicitly opts it into public-reference
+use (default off). Personal values are never public. Editing lives
+where the user already is (user chip, inline on the page that uses
+it), not behind the admin wall; Settings keeps only the default.
+
+**Where used.** Bandscope home location 2026-12-19 (Travis spotted
+it admin-only in Settings): `user_home_locations`, `/api/me/home`,
+Settings → Default home location, repeater distances + guide solar
++ regions pin from the viewer's effective home. Supersedes the
+"admin = Settings/home" line in the Janus-indoctrination entry
+above.

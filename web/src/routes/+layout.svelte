@@ -20,12 +20,19 @@
 		{ href: '/glossary', label: 'Glossary' },
 		{ href: '/codes', label: 'Codes' },
 		{ href: '/logbook', label: 'Station Logbook' },
+		{ href: '/clubs', label: 'Clubs' },
 		{ href: '/settings', label: 'Settings' }
 	];
 
-	// Settings is admin-only in Janus mode; standalone shows all.
+	// Settings is admin-only in Janus mode; Clubs exist only in
+	// Janus mode with a login (standalone is single-user). The auth
+	// state is reactive, so the nav settles once /api/me loads.
 	const nav = $derived(
-		allNav.filter((item) => item.href !== '/settings' || !isJanus() || isAdmin())
+		allNav.filter((item) => {
+			if (item.href === '/settings') return !isJanus() || isAdmin();
+			if (item.href === '/clubs') return isJanus() && !!currentUser();
+			return true;
+		})
 	);
 
 	function isActive(href: string): boolean {
@@ -54,7 +61,7 @@
 	<p class="muted">
 		Bandscope — a living, interactive reference for the radio spectrum, ELF to UHF. Allocation
 		edges are curated in <span class="mono">data/allocations.csv</span>; Canadian / ITU Region 2
-		edges where they differ.
+		edges where they differ. <a href="/api-docs">Logbook API</a> for station software.
 	</p>
 </footer>
 

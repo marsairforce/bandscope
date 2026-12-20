@@ -31,7 +31,8 @@ Recurring design patterns across this and sibling apps are recorded in
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | `sqlite://bandscope.db?mode=rwc` (default if unset) |
+| `DATABASE_URL` | SQLite by default; `postgres://…` for your own PostgreSQL — see [Database backend](#database-backend-sqlite--postgresql) |
+| `BANDSCOPE_DB_SCHEMA` | Postgres schema inside a shared database (e.g. `bandscope` in `app_dev`); empty = public |
 | `BIND_ADDR` | API address, default `127.0.0.1:3000` |
 | `DATA_DIR` | Seed/overlay CSV directory, default `data` |
 | `AUTH_MODE` | `standalone` (default) or `janus` — see [Authentication](#authentication) |
@@ -69,17 +70,21 @@ Two modes, chosen by `AUTH_MODE`:
   reference, modes, regions, glossary, codes, notable frequencies)
   stays **public read**. The personal layer requires login: each user
   gets their own station logbook (read/write even with read-level
-  access; nobody sees anyone else's), repeaters and home location are
-  login-only (home coordinates are never public), reference-data edits
-  need the `edit` role, and Settings + home-location changes need
-  `admin`.
+  access; nobody sees anyone else's), repeaters are login-only, and
+  home location is personal: each user sets their own (user chip →
+  My home location), inheriting an admin-set instance default until
+  they do. Personal coordinates are never public; the default is
+  shown to anonymous visitors only if an admin explicitly marks it
+  a public reference point. Reference-data edits need the `edit`
+  role; Settings (including the default home) needs `admin`.
 
 Register Bandscope in Janus (Admin → Applications): confidential
 client `bandscope`, redirect URI `{PUBLIC_URL}/auth/callback`,
 post-logout redirect `{PUBLIC_URL}/`, boilerplate roles
 `login/read/edit/admin/api` ticked. Role mapping: `read` = personal
 logbook + personal-layer read, `edit` = reference-data edits,
-`admin` = Settings and home location, `api` = future API-key gate.
+`admin` = Settings and the default home location, `api` = personal API keys
+for the logbook API (below).
 Grant yourself `admin` in the Access matrix, put the client secret in
 `.env` (`JANUS_CLIENT_SECRET`, never in git), set `AUTH_MODE=janus`,
 `JANUS_ISSUER_URL`, and `PUBLIC_URL`, and restart.
@@ -108,8 +113,59 @@ specifically, rather than opening Janus to every bridge).
 Pre-Janus logbook entries belong to the standalone `local` owner; the
 first `admin` login claims them automatically. Identity items in the
 user chip (Profile, API keys, Sessions) deep-link to Janus — Janus
-owns identity, Bandscope never duplicates the profile screen. Clubs
-with shared club logbooks are Phase B, designed but not built.
+owns identity, Bandscope never duplicates the profile screen.
+
+### Clubs (Janus mode)
+
+Clubs are Bandscope-local groups keyed on the Janus subject — Janus
+knows nothing about them. A user with the `edit` (or `admin`) role
+creates a club and becomes its **owner**: approves/declines join
+requests, adds members directly (anyone who has logged in once),
+removes members, sets members active/inactive, edits the club's
+hello text and website link. The owner cannot leave; deleting the
+club deletes its club logbook (personal logbooks are untouched).
+Anyone logged in can discover clubs and request to join; people can
+belong to several clubs.
+
+Each club has a **club logbook** shared by its active members
+(add entries, edit your own; the owner edits/deletes any). A member
+may also opt in, **per club and off by default**, to share their
+personal logbook with that club — active members then read it
+read-only. Inactive members lose the club log and shared views
+(and their own sharing pauses); their personal log is untouched.
+The logbook page's scope switcher moves between Personal, each club
+you're an active member of, and shared members' logs
+(`?scope=club:<slug>` deep-links). In standalone mode clubs are
+disabled (403, nav hidden) — a single local user has nobody to
+club with, and faking membership locally would be a second model.
+
+Club membership events land in the **notification bell** beside the
+user chip (unread badge, dropdown inbox): a join request notifies the
+club owner; approval/decline, direct add, removal, and
+deactivation/reactivation notify the affected member; a member
+leaving notifies the owner; deleting a club notifies its members.
+Share-logbook toggles never notify — a privacy choice is not
+broadcast. Clicking a notification marks it read and opens the club;
+notifications are per-recipient (another user's id is a 404) and
+standalone mode has no bell.
+
+### Logbook API (Phase C)
+
+`/api/v1/logbook` exposes your **personal** logbook to ham station
+software; the in-app page at `/api-docs` is the full reference with
+curl examples. In Janus mode, authenticate with a personal Janus
+API key (`Authorization: Bearer janus_…`, created in Janus under
+Profile → API keys; needs the `api` role plus `read`/`login` for
+read-only or `edit`/`admin` to write). Bandscope verifies keys via
+Janus introspection, caching positive results for 60 seconds, so a
+revoked key may work for up to a minute. A logged-in browser
+session also works (you act as yourself; no `api` role needed).
+CRUD with pagination and `from`/`to`/`band`/`mode`/`q` filters,
+ADIF/CSV export, ADIF import deduped on callsign+datetime+band+mode
+with an imported/skipped/errors report, 120 requests/minute per
+key and per client IP (429 + `Retry-After` beyond it). Club
+logbooks are not in the API yet. **In standalone mode the API is open**, like the rest of
+standalone — fine on a LAN, do not expose it to the internet.
 
 ## Pages
 
@@ -139,7 +195,8 @@ with shared club logbooks are Phase B, designed but not built.
   original guide text: getting started with SDR listening, what to hear
   where, propagation basics, antenna notes.
 - `/logbook` **Station Logbook** — search/filter your entries, edit or
-  delete them, export CSV or ADIF. Entries can carry an optional GPS
+  delete them, export CSV or ADIF. In Janus mode a scope switcher
+  adds your clubs' logbooks and members' shared personal logs. Entries can carry an optional GPS
   coordinate (latitude/longitude, both-or-neither); it shows in the table
   with a map-pin link, in the CSV export, and as a Maidenhead
   `GRIDSQUARE` in the ADIF export.
@@ -195,8 +252,22 @@ with shared club logbooks are Phase B, designed but not built.
   data flows in only through sanctioned paths like your own
   RepeaterBook token. Seed data in `data/codes.csv` +
   `data/references.csv`; add/edit in Settings.
-- `/settings` **Settings** — home location (label + lat/lon or Maidenhead
-  grid; stored only in the local database), data collections overview
+- `/clubs` **Clubs** (Janus mode, logged in) — discover clubs, request
+  to join, create one (edit role), club page with hello/website,
+  members with status and member-since, owner management (join
+  requests, add/remove members, active/inactive, edit info), your
+  per-club share-my-logbook toggle, links into the club logbook and
+  shared logs.
+- `/api-docs` **Logbook API** — how to get a Janus API key, curl
+  examples, endpoint table, ADIF notes (also linked from the user
+  chip menu and footer).
+- `/home` **My home location** — your personal "local" (label + lat/lon
+  or Maidenhead grid), editable by any logged-in user from the user
+  chip or inline on Repeaters; until you set one you inherit the
+  instance default, labelled as such wherever it is used.
+- `/settings` **Settings** (admin) — default home location (the
+  instance fallback; optional public-reference opt-in for anonymous
+  guide/regions), data collections overview
   (row counts, origin, dirty state vs files), notable-frequency, glossary,
   repeater, codes and external-link CRUD, Reload seed data with diff
   preview, Export overlay/seed, and destructive Reset.
@@ -228,13 +299,19 @@ with shared club logbooks are Phase B, designed but not built.
 | `POST /api/repeaters/{slug}/restore` | un-tombstone repeater |
 | `POST /api/repeaters/import` | `{csv}` — Bandscope or CHIRP CSV, detected by header; returns added/updated/skipped/errors |
 | `GET /api/repeaters/export.csv?format=chirp\|csv&slugs=a,b` | export (filtered) repeaters as CHIRP codeplug CSV or Bandscope CSV |
-| `GET /api/settings/home` | home location or `null` |
-| `PUT /api/settings/home` | set home (`label`, `latitude`+`longitude`, or `grid`) |
-| `DELETE /api/settings/home` | clear home |
+| `GET /api/me/home` | my home state: `personal`, instance `default`, `effective` (personal ?? default), `source` |
+| `PUT /api/me/home` | set my home (`label`, `latitude`+`longitude`, or `grid`); answers the full state |
+| `DELETE /api/me/home` | clear my home (effective falls back to the default); answers the full state |
+| `GET /api/settings/home` | instance default home or `null` (anonymous: only when marked public reference) |
+| `PUT /api/settings/home` | admin: set default home (plus `is_public` opt-in) |
+| `DELETE /api/settings/home` | admin: clear default home |
 | `GET /api/settings/collections` | per-collection counts, dirty state, last export/reload |
 | `POST /api/settings/reload` | `{collection?, preview}` — diff preview or apply seed+overlay merge |
 | `POST /api/settings/reset` | `{collection?}` — destructive: seed file only, overlay ignored |
 | `POST /api/settings/export` | `{collection?, mode: overlay\|seed}` — write CSV file(s) server-side under `DATA_DIR` |
+| `GET /api/settings/backend` | current database backend + maintenance flag (admin) |
+| `POST /api/settings/backend/test` | test-connect a migration target (admin) |
+| `POST /api/settings/backend/migrate` | copy all data to the target backend (admin; typed `WIPE` to destroy a non-empty target) |
 | `GET /api/log[?q=&mode=&freq_min=&freq_max=]` | logbook entries, newest first |
 | `POST /api/log` | create an entry (`heard_at` RFC 3339, `freq_hz`, `mode`, `station`, `rst`, `receiver`, `antenna`, `notes`, optional `latitude`/`longitude`) |
 | `GET /api/log/{id}` | one entry |
@@ -242,6 +319,29 @@ with shared club logbooks are Phase B, designed but not built.
 | `DELETE /api/log/{id}` | delete an entry |
 | `GET /api/log/export.csv` | whole logbook as CSV |
 | `GET /api/log/export.adi` | whole logbook as ADIF 3.1.0 (CALL, QSO_DATE, TIME_ON, FREQ in MHz, MODE, RST_RCVD, GRIDSQUARE when coordinates are set, COMMENT) |
+| `GET /api/clubs` | clubs with member counts + your role/status (Janus mode, logged in; standalone 403) |
+| `POST /api/clubs` | create a club (edit/admin role; creator is owner) |
+| `GET /api/clubs/{slug}` | club info, members, your membership, shared logbooks, pending join requests (owner) |
+| `PUT/DELETE /api/clubs/{slug}` | edit club info / delete club + club logbook (owner) |
+| `POST /api/clubs/{slug}/join-requests` | request to join (any personal-layer role) |
+| `POST /api/clubs/{slug}/join-requests/{id}/approve\|decline` | decide a request (owner) |
+| `GET /api/club-users` | user picker source (everyone who has logged in) |
+| `POST /api/clubs/{slug}/members` | add member by username (owner) |
+| `PUT/DELETE /api/clubs/{slug}/members/{sub}` | set active/inactive, remove member (owner) |
+| `POST /api/clubs/{slug}/leave` | leave a club (owner cannot) |
+| `PUT /api/clubs/{slug}/share` | toggle sharing your personal logbook with this club |
+| `GET/POST /api/clubs/{slug}/log` | club logbook (active members; 404 otherwise) |
+| `GET/PUT/DELETE /api/clubs/{slug}/log/{id}` | club entry (edit own; owner edits any) |
+| `GET /api/clubs/{slug}/shared` | active members sharing their personal log with this club |
+| `GET /api/clubs/{slug}/shared/{sub}/log` | that member's personal log, read-only (404 unless sharing) |
+| `GET /api/notifications[?limit=&offset=&unread_only=1]` | own notification inbox, newest first, with `unread_count` (personal role; standalone empty) |
+| `GET /api/notifications/unread-count` | own unread count for the bell badge |
+| `POST /api/notifications/{id}/read`, `POST /api/notifications/read-all` | mark one / all read (own only; other users' ids 404) |
+| `DELETE /api/notifications/{id}` | delete own notification |
+| `GET /api/v1/logbook` | logbook API: own entries, `limit`/`offset`/`from`/`to`/`band`/`mode`/`q` filters, `{entries,total,limit,offset}` (Bearer API key or session; standalone open) |
+| `POST /api/v1/logbook`, `GET/PUT/DELETE /api/v1/logbook/{id}` | logbook API CRUD (write scope for keys) |
+| `GET /api/v1/logbook/export.adi`, `GET /api/v1/logbook/export.csv` | logbook API exports |
+| `POST /api/v1/logbook/import.adi` | ADIF import, dedupe callsign+datetime+band+mode, `{imported,skipped,errors}` |
 
 ## Explorer deep links
 
@@ -379,22 +479,70 @@ Ways in:
   `retired_as_of` — repeaters die too, and history is kept, hidden by
   default.
 
-**Home location** (Settings) is where "local" is: label plus
-latitude/longitude, or a Maidenhead grid whose centre is used. It is
-stored only in the local database, never in seed/overlay files.
+**Home location** is where "local" is — and local is personal.
+Each user sets their own (user chip → **My home location**, or inline
+on the Repeaters page): label plus latitude/longitude, or a
+Maidenhead grid whose centre is used. Until they do, they inherit
+the instance default an admin sets in Settings → **Default home
+location** (the pre-existing singleton home became that default,
+preserved as-is); the UI labels an inherited default as a default,
+never as the viewer's own. Clearing a personal home falls back to
+the default again. Standalone mode's home belongs to the implicit
+local user, with the same default underneath. Homes live only in
+the database, never in seed/overlay files. Personal coordinates are
+never public; the default reaches anonymous visitors (guide solar
+times, regions pin) only when an admin ticks **Public reference
+point** — off by default, so a formerly private home does not become
+public by being renamed. Repeaters themselves stay login-only.
 Repeaters with coordinates get haversine distance and initial bearing
-from home, sort nearest-first, and can be radius-filtered; the filtered
-list exports as a CHIRP codeplug CSV for the handheld.
+from the viewer's effective home, sort nearest-first, and can be
+radius-filtered; the filtered list exports as a CHIRP codeplug CSV
+for the handheld. The guide's solar card and the regions map pin use
+the same effective home.
 
-## PostgreSQL later
+## Database backend (SQLite / PostgreSQL)
 
-The schema and queries are kept portable (plain types, no SQLite-only
-functions; logbook filtering is done in Rust at personal-logbook scale).
-Moving to PostgreSQL means: enable sqlx's `postgres` feature, swap
-`SqlitePool` for `PgPool`, give `id` columns an identity type in a new
-migration set, and point `DATABASE_URL` at
-`postgres://bandscope:…@localhost/bandscope`. The `ON CONFLICT … DO UPDATE`
-upserts and `?`→`$n` placeholder change are the only query edits.
+SQLite is the default and the starting point. `DATABASE_URL` selects
+the backend (`sqlite://…` or `postgres://…`); for a dedicated schema
+inside a shared Postgres database (e.g. `app_dev`), also set
+`BANDSCOPE_DB_SCHEMA=bandscope`. Compose deliberately has **no**
+Postgres service — you point Bandscope at your own server (from
+inside the container, a Postgres on the host is
+`host.docker.internal`). Least privilege: have a Postgres admin
+pre-create the schema owned by the app user
+(`CREATE SCHEMA bandscope AUTHORIZATION bandscope;`) — then the
+app user needs only CONNECT on the database plus ownership of its
+schema, nothing more, and Bandscope only ever touches tables
+inside it. (A missing schema is created for you only when the app
+user also has CREATE on the database.)
+
+**Moving backends** is the Settings **Database backend** wizard
+(admin-only in Janus mode; the standalone local user can run it):
+enter the target, **Test connect**, then **Migrate**. Writes pause
+(maintenance 503) during the copy, row counts are verified per
+table, and a non-empty target is refused unless you tick wipe and
+type `WIPE`. Everything durable migrates with ids preserved —
+reference collections (source/locked/tombstone flags included),
+default + per-user home locations, collection state, app users,
+clubs, memberships,
+join requests, notifications and the logbook. Sessions and auth
+flows do not migrate: everyone logs in again. Seed and
+`*-user.csv` overlay files are untouched, and Reload seed data
+keeps working after the switch. Bandscope **never writes `.env`**
+(it may be a Helm secret): the wizard shows the `DATABASE_URL`
+(and `BANDSCOPE_DB_SCHEMA` if used) to put in your environment —
+password masked until revealed — then you restart. The old
+database is untouched and remains the fallback. Headless twin,
+same code: `bandscope test-db --to <url> [--schema <name>]` and
+`bandscope migrate-db --to <url> [--schema <name>] [--wipe]`
+(stop the server first; the CLI cannot pause a running one).
+
+Under the hood: one sqlx `Any` pool for both dialects, queries in
+the portable subset (`$n` placeholders, `RETURNING id`,
+`ON CONFLICT`), and two migration sets with identical versions
+(`migrations/sqlite/`, `migrations/postgres/` — identity PKs,
+BIGINT, DOUBLE PRECISION; keep them in lockstep). Mirrors Janus
+Phase 1.5; see PATTERNS.md.
 
 ## Tests
 
@@ -428,7 +576,7 @@ docker compose up --build            # http://localhost:8080  (WEB_PORT=9000 to 
 - Logbook statistics: bands/modes heard, first-heard dates, map of grids.
 - Receiver control integration (rigctld / SDR software links) so clicking
   the spectrum tunes real hardware.
-- PostgreSQL support when the logbook outgrows SQLite (it won't soon).
+- ~~PostgreSQL support~~ shipped: Settings backend wizard + `migrate-db` CLI (see Database backend).
 
 ## Modes, regions, and references data
 

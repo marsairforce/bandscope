@@ -8,7 +8,7 @@
 //!
 //! Rust note for Travis: authorization lives in ONE middleware that
 //! classifies (method, path) -> Requirement and inserts a
-//! `CurrentUser` extension. Handlers keep taking `State<SqlitePool>`
+//! `CurrentUser` extension. Handlers keep taking `State<Pool>` (the Any pool, src/db.rs)
 //! as before; only the logbook handlers also take the extension.
 //! That avoided rewriting every handler signature to carry auth.
 
@@ -24,7 +24,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use crate::db::Pool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -34,6 +34,17 @@ pub const CSRF_COOKIE: &str = "bandscope_csrf";
 const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
 const FLOW_TTL_SECS: i64 = 600;
 pub const LOCAL_SUB: &str = "local";
+/// Server-to-server Janus calls (discovery, JWKS, token exchange,
+/// API-key introspection) must fail, not hang, when the internal
+/// URL blackholes: introspection then returns its documented 502.
+const JANUS_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn janus_http_client(timeout: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .expect("build Janus HTTP client")
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthMode {
@@ -142,22 +153,158 @@ impl CurrentUser {
     pub fn can_use_personal(&self) -> bool {
         self.has(&["login", "read", "viewer", "edit", "editor", "admin"])
     }
+    /// API-key scopes (Phase C): the `api` role gates the key
+    /// itself; read vs write rides on the ordinary app roles.
+    pub fn can_read_via_api(&self) -> bool {
+        self.can_use_personal()
+    }
+    pub fn can_write_via_api(&self) -> bool {
+        self.can_edit()
+    }
 }
 
 #[derive(Clone)]
 pub struct AuthState {
-    pub pool: SqlitePool,
+    pub pool: Pool,
     pub config: Arc<AuthConfig>,
     discovery: Arc<RwLock<Option<Discovery>>>,
+    /// Positive API-key introspection results, keyed by SHA-256 of
+    /// the key (never the key itself), 60 s TTL. A revoked key can
+    /// therefore live up to a minute here — the documented trade for
+    /// not calling Janus on every ham-software request.
+    introspection_cache: Arc<RwLock<HashMap<String, (i64, CurrentUser)>>>,
+    /// Fixed-window rate limiter for /api/v1: key -> (window, count).
+    rate_limits: Arc<std::sync::Mutex<HashMap<String, (i64, i64)>>>,
+    /// Shared Janus HTTP client (connection reuse + timeout above);
+    /// reqwest::Client is an Arc inside, so cloning state is cheap.
+    http: reqwest::Client,
 }
 
 impl AuthState {
-    pub fn new(pool: SqlitePool, config: AuthConfig) -> Self {
+    pub fn new(pool: Pool, config: AuthConfig) -> Self {
         Self {
             pool,
             config: Arc::new(config),
             discovery: Arc::new(RwLock::new(None)),
+            introspection_cache: Arc::new(RwLock::new(HashMap::new())),
+            rate_limits: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            http: janus_http_client(JANUS_HTTP_TIMEOUT),
         }
+    }
+
+    pub fn is_janus(&self) -> bool {
+        self.config.mode == AuthMode::Janus
+    }
+
+    /// Fixed-window limiter: `limit` requests per 60 s window per
+    /// key (API-key hash, user sub, or IP — caller chooses). Returns
+    /// false when the caller should answer 429.
+    pub fn rate_limit_ok(&self, key: &str, limit: i64) -> bool {
+        let window = now() / 60;
+        let mut map = self.rate_limits.lock().unwrap();
+        // Opportunistic prune so the map cannot grow unboundedly.
+        if map.len() > 4096 {
+            map.retain(|_, (w, _)| *w == window);
+        }
+        let entry = map.entry(key.to_string()).or_insert((window, 0));
+        if entry.0 != window {
+            *entry = (window, 0);
+        }
+        entry.1 += 1;
+        entry.1 <= limit
+    }
+
+    /// Verify a Janus personal API key (`janus_...`) via RFC 7662
+    /// introspection, authenticating as this app with the client
+    /// secret (Basic). The key must belong to *this* application
+    /// (client_id check — Janus enforces it too, belt and braces)
+    /// and its owner must still hold the `api` role here.
+    /// Errors: 401 inactive/unknown/wrong-app key, 403 active key
+    /// without the api role, 502 Janus unreachable or our client
+    /// credentials refused. The key is never logged.
+    pub async fn introspect_api_key(&self, key: &str) -> Result<CurrentUser, StatusCode> {
+        if !key.starts_with("janus_") {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let cache_key = hash_token(key);
+        if let Some((expires, user)) = self.introspection_cache.read().await.get(&cache_key) {
+            if *expires > now() {
+                return Ok(user.clone());
+            }
+        }
+        let url = format!("{}/oauth/introspect", self.config.internal_url);
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!(
+            "{}:{}",
+            self.config.client_id, self.config.client_secret
+        ));
+        let resp = self
+            .http
+            .post(&url)
+            .header(header::AUTHORIZATION, format!("Basic {basic}"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(format!("token={}", pct(key)))
+            .send()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        if !resp.status().is_success() {
+            // invalid_client etc. is our configuration, not the
+            // caller's key — do not blame the key.
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        let text = resp.text().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let body: serde_json::Value =
+            serde_json::from_str(&text).map_err(|_| StatusCode::BAD_GATEWAY)?;
+        if body["active"].as_bool() != Some(true) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if body["client_id"].as_str() != Some(self.config.client_id.as_str()) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let sub = body["sub"].as_str().unwrap_or("").to_string();
+        if sub.is_empty() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        let roles: Vec<String> = body["roles"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|r| r.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if !roles.iter().any(|r| r == "api") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let username = body["username"].as_str().unwrap_or("").to_string();
+        // Enrich from the local side table when this user has ever
+        // logged in through the browser; an API-only user still works.
+        let local: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT username, display_name, picture, colour FROM app_users WHERE sub = $1",
+        )
+        .bind(&sub)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let user = match local {
+            Some((u, display_name, picture, colour)) => CurrentUser {
+                sub,
+                username: if u.is_empty() { username } else { u },
+                display_name,
+                picture,
+                colour,
+                roles,
+            },
+            None => CurrentUser {
+                sub,
+                display_name: username.clone(),
+                username,
+                picture: None,
+                colour: "#22d3ee".into(),
+                roles,
+            },
+        };
+        self.introspection_cache
+            .write()
+            .await
+            .insert(cache_key, (now() + 60, user.clone()));
+        Ok(user)
     }
 }
 
@@ -173,7 +320,7 @@ struct Discovery {
     jwks: serde_json::Value,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -191,7 +338,7 @@ pub(crate) fn hash_token(token: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn pct(s: &str) -> String {
+pub(crate) fn pct(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -228,11 +375,12 @@ fn set_cookie(name: &str, value: &str, http_only: bool, secure: bool, max_age: i
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     Public,
-    /// Logged in with a personal-layer role (logbook, repeaters, home read).
+    /// Logged in with a personal-layer role (logbook, repeaters,
+    /// own home location).
     Personal,
     /// Reference-data mutations.
     Editor,
-    /// Settings + home-location writes.
+    /// Settings + instance-default home-location writes.
     Admin,
 }
 
@@ -246,15 +394,44 @@ pub fn classify(method: &Method, path: &str, query: Option<&str>) -> Requirement
         .map(|q| q.split('&').any(|p| p == "include_deleted=1"))
         .unwrap_or(false);
 
+    // Phase C logbook API: authentication is bearer-key OR session,
+    // enforced in the handler (src/logbook_api.rs) because it needs
+    // Janus introspection, which classification cannot do. Public
+    // here means "middleware does not decide", not "open" — the
+    // handler 401s anonymous callers in Janus mode.
+    if path.starts_with("/api/v1/") {
+        return Requirement::Public;
+    }
+    // Clubs (Phase B): discovery and everything else needs a login
+    // with a personal-layer role; finer rules (owner, active member,
+    // share flag) live in src/clubs.rs. In standalone mode the
+    // handlers answer 403 "clubs require Janus mode".
+    if path.starts_with("/api/clubs") || path == "/api/club-users" {
+        return Requirement::Personal;
+    }
+    // Notifications are a personal inbox: any personal-layer role,
+    // recipient-scoped in src/notifications.rs. Standalone answers
+    // empty there (single local user, bell hidden).
+    if path.starts_with("/api/notifications") {
+        return Requirement::Personal;
+    }
     if path.starts_with("/api/log") || path.starts_with("/api/repeaters") {
         return if write { Requirement::Editor } else { Requirement::Personal }
             .max_personal_for_log(path);
     }
+    if path == "/api/me/home" {
+        // Home is personal data keyed on the viewer's sub; any
+        // personal-layer role may read/write/clear their own.
+        return Requirement::Personal;
+    }
     if path == "/api/settings/home" {
-        // Coordinates are never public; any granted user may read
-        // (guide/repeaters derive solar/distance from home), only
-        // admin may change them.
-        return if write { Requirement::Admin } else { Requirement::Personal };
+        // The instance default. Writes are admin-only. Reads pass
+        // the middleware so the handler can apply the privacy rule:
+        // personal-layer users may see the fallback, anonymous
+        // visitors only when an admin explicitly marked it a
+        // public reference point (default off; coordinates that
+        // were private stay private).
+        return if write { Requirement::Admin } else { Requirement::Public };
     }
     if path.starts_with("/api/settings/") {
         return Requirement::Admin;
@@ -310,7 +487,7 @@ async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(Curr
         sqlx::query_as(
             "SELECT s.sub, u.username, u.display_name, u.picture, u.colour, u.roles_json, \
              s.csrf_hash, s.expires_at FROM sessions s JOIN app_users u ON u.sub = s.sub \
-             WHERE s.token_hash = ?",
+             WHERE s.token_hash = $1",
         )
         .bind(hash_token(&token))
         .fetch_optional(&state.pool)
@@ -318,13 +495,13 @@ async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(Curr
         .ok()?;
     let (sub, username, display_name, picture, colour, roles_json, csrf_hash, expires_at) = row?;
     if expires_at <= now() {
-        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(hash_token(&token))
             .execute(&state.pool)
             .await;
         return None;
     }
-    let _ = sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+    let _ = sqlx::query("UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2")
         .bind(now())
         .bind(hash_token(&token))
         .execute(&state.pool)
@@ -342,12 +519,40 @@ async fn resolve_session(state: &AuthState, headers: &HeaderMap) -> Option<(Curr
     ))
 }
 
+/// The one CSRF exemption: a non-empty bearer API key on the
+/// handler-authenticated `/api/v1/` surface. A key is not ambient
+/// authority (no browser attaches it automatically) and the handler
+/// authenticates it, ignoring any session cookie. Everywhere else
+/// a stray `Authorization: Bearer ...` header must not disarm CSRF
+/// for a cookie-authenticated write, and an empty bearer on
+/// `/api/v1/` falls back to the session — ambient again, so CSRF
+/// applies. Token parsing mirrors logbook_api::caller (strip the
+/// scheme, trim, require non-empty).
+fn csrf_exempt(path: &str, authorization: Option<&str>) -> bool {
+    path.starts_with("/api/v1/")
+        && authorization
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_some_and(|token| !token.trim().is_empty())
+}
+
 pub async fn auth_middleware(
     State(state): State<AuthState>,
     mut req: Request,
     next: Next,
 ) -> Response {
     if state.config.mode == AuthMode::Standalone {
+        // Clubs are Janus-only; answer here so even a body-less POST
+        // gets the documented 403 instead of an extractor 415.
+        let path = req.uri().path();
+        if path.starts_with("/api/clubs") || path == "/api/club-users" {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "clubs require Janus mode (AUTH_MODE=janus); standalone is single-user"
+                })),
+            )
+                .into_response();
+        }
         req.extensions_mut().insert(CurrentUser::local());
         return next.run(req).await;
     }
@@ -370,7 +575,13 @@ pub async fn auth_middleware(
     // calls must echo the csrf cookie in a header (double-submit),
     // bound to the session row's hash.
     let write = !matches!(method, Method::GET | Method::HEAD);
-    if write && path.starts_with("/api/") {
+    let csrf_exempt = csrf_exempt(
+        &path,
+        req.headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok()),
+    );
+    if write && path.starts_with("/api/") && !csrf_exempt {
         if let Some((_, csrf_hash)) = &resolved {
             let header_token = req
                 .headers()
@@ -428,7 +639,14 @@ async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> 
         "{}/.well-known/openid-configuration",
         state.config.internal_url
     );
-    let text = reqwest::get(&url).await?.error_for_status()?.text().await?;
+    let text = state
+        .http
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let mut disc: Discovery = serde_json::from_str(&text)?;
     anyhow::ensure!(
         disc.issuer.trim_end_matches('/') == state.config.issuer_url,
@@ -446,7 +664,10 @@ async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> 
         &state.config.issuer_url,
         &state.config.internal_url,
     );
-    let jwks_text = reqwest::get(&disc.jwks_uri)
+    let jwks_text = state
+        .http
+        .get(&disc.jwks_uri)
+        .send()
         .await?
         .error_for_status()?
         .text()
@@ -553,13 +774,13 @@ async fn login(State(state): State<AuthState>) -> Response {
     let verifier = random_token();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let t = now();
-    let _ = sqlx::query("DELETE FROM auth_flows WHERE expires_at <= ?")
+    let _ = sqlx::query("DELETE FROM auth_flows WHERE expires_at <= $1")
         .bind(t)
         .execute(&state.pool)
         .await;
     if let Err(e) = sqlx::query(
         "INSERT INTO auth_flows (state_hash, nonce, code_verifier, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(hash_token(&flow_state))
     .bind(&nonce)
@@ -600,7 +821,7 @@ async fn callback(
     };
     // Single-use flow row: delete as we read it.
     let flow: Option<(String, String, i64)> = sqlx::query_as(
-        "DELETE FROM auth_flows WHERE state_hash = ? RETURNING nonce, code_verifier, expires_at",
+        "DELETE FROM auth_flows WHERE state_hash = $1 RETURNING nonce, code_verifier, expires_at",
     )
     .bind(hash_token(flow_state))
     .fetch_optional(&state.pool)
@@ -629,7 +850,8 @@ async fn callback(
         "{}:{}",
         state.config.client_id, state.config.client_secret
     ));
-    let token_resp = reqwest::Client::new()
+    let token_resp = state
+        .http
         .post(&disc.token_endpoint)
         .header(header::AUTHORIZATION, format!("Basic {basic}"))
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -693,7 +915,7 @@ async fn callback(
     let t = now();
     let upsert = sqlx::query(
         "INSERT INTO app_users (sub, username, display_name, picture, colour, roles_json, \
-         first_seen_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         first_seen_at, last_login_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          ON CONFLICT(sub) DO UPDATE SET username = excluded.username, \
            display_name = excluded.display_name, picture = excluded.picture, \
            colour = excluded.colour, roles_json = excluded.roles_json, \
@@ -715,19 +937,11 @@ async fn callback(
     // Claim path: pre-Janus logbook entries belong to 'local'. The
     // first admin to log in adopts them; after that none remain.
     if claims.roles.iter().any(|r| r == "admin") {
-        let claimed = sqlx::query(
-            "UPDATE log_entries SET owner_sub = ? WHERE owner_sub = ?",
-        )
-        .bind(&claims.sub)
-        .bind(LOCAL_SUB)
-        .execute(&state.pool)
-        .await;
-        if let Ok(r) = claimed {
-            if r.rows_affected() > 0 {
+        if let Ok(claimed) = adopt_pre_janus_entries(&state.pool, &claims.sub).await {
+            if claimed > 0 {
                 println!(
                     "auth: admin {} claimed {} pre-Janus logbook entries",
-                    username,
-                    r.rows_affected()
+                    username, claimed
                 );
             }
         }
@@ -736,7 +950,7 @@ async fn callback(
     let csrf_token = random_token();
     if let Err(e) = sqlx::query(
         "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, last_seen_at) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(hash_token(&session_token))
     .bind(&claims.sub)
@@ -766,9 +980,27 @@ async fn callback(
     resp
 }
 
+/// Adopt pre-Janus personal entries (`owner_sub = 'local'`, no
+/// club) for the first admin. `author_sub = 'local'` on those rows
+/// becomes the adopter too, so shared/club views can show "Logged
+/// by" instead of nobody; a non-'local' author is preserved, and
+/// rows owned by anyone else (or club rows) are untouched.
+async fn adopt_pre_janus_entries(pool: &Pool, adopter_sub: &str) -> sqlx::Result<u64> {
+    let result = sqlx::query(
+        "UPDATE log_entries SET owner_sub = $1,          author_sub = CASE WHEN author_sub = $2 THEN $3 ELSE author_sub END          WHERE owner_sub = $4 AND club_id IS NULL",
+    )
+    .bind(adopter_sub)
+    .bind(LOCAL_SUB)
+    .bind(adopter_sub)
+    .bind(LOCAL_SUB)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Response {
     if let Some(token) = cookie_value(&headers, SESSION_COOKIE) {
-        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        let _ = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
             .bind(hash_token(&token))
             .execute(&state.pool)
             .await;
@@ -864,7 +1096,11 @@ mod tests {
         assert_eq!(classify(&p, "/api/log", None), Requirement::Personal);
         assert_eq!(classify(&g, "/api/repeaters", None), Requirement::Personal);
         assert_eq!(classify(&p, "/api/repeaters/import", None), Requirement::Editor);
-        assert_eq!(classify(&g, "/api/settings/home", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/me/home", None), Requirement::Personal);
+        assert_eq!(classify(&Method::PUT, "/api/me/home", None), Requirement::Personal);
+        assert_eq!(classify(&Method::DELETE, "/api/me/home", None), Requirement::Personal);
+        // Default-home read is handler-gated (public-reference opt-in).
+        assert_eq!(classify(&g, "/api/settings/home", None), Requirement::Public);
         assert_eq!(
             classify(&Method::PUT, "/api/settings/home", None),
             Requirement::Admin
@@ -872,6 +1108,14 @@ mod tests {
         assert_eq!(classify(&p, "/api/settings/reset", None), Requirement::Admin);
         assert_eq!(classify(&g, "/api/settings/collections", None), Requirement::Admin);
         assert_eq!(classify(&g, "/api/me", None), Requirement::Public);
+        assert_eq!(classify(&g, "/api/clubs", None), Requirement::Personal);
+        assert_eq!(classify(&p, "/api/clubs/x/join-requests", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/club-users", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/notifications", None), Requirement::Personal);
+        assert_eq!(classify(&p, "/api/notifications/3/read", None), Requirement::Personal);
+        // Handler-enforced (bearer or session); see logbook_api.rs.
+        assert_eq!(classify(&g, "/api/v1/logbook", None), Requirement::Public);
+        assert_eq!(classify(&p, "/api/v1/logbook", None), Requirement::Public);
     }
 
     #[test]
@@ -892,6 +1136,149 @@ mod tests {
         assert_eq!(
             authorize(Requirement::Personal, Some(&api_only)),
             Err(StatusCode::FORBIDDEN)
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_fixed_window() {
+        let pool = crate::db::test_pool().await;
+        let state = AuthState::new(
+            pool,
+            AuthConfig {
+                mode: AuthMode::Janus,
+                issuer_url: "http://janus.test".into(),
+                internal_url: "http://janus.test".into(),
+                client_id: "bandscope".into(),
+                client_secret: "x".into(),
+                public_url: "http://localhost:8080".into(),
+                cookie_secure: false,
+            },
+        );
+        assert!(state.rate_limit_ok("key:a", 3));
+        assert!(state.rate_limit_ok("key:a", 3));
+        assert!(state.rate_limit_ok("key:a", 3));
+        assert!(!state.rate_limit_ok("key:a", 3));
+        // A different key has its own window.
+        assert!(state.rate_limit_ok("key:b", 3));
+    }
+
+    #[test]
+    fn csrf_exemption_only_for_bearer_on_v1() {
+        // The exemption: non-empty bearer on /api/v1/ only.
+        assert!(csrf_exempt("/api/v1/logbook", Some("Bearer janus_abc")));
+        assert!(csrf_exempt("/api/v1/logbook/3", Some("Bearer  janus_abc ")));
+        // A stray bearer must not disarm CSRF on cookie writes
+        // elsewhere (the audit finding).
+        assert!(!csrf_exempt("/api/log", Some("Bearer janus_abc")));
+        assert!(!csrf_exempt("/api/clubs/x/members", Some("Bearer janus_abc")));
+        assert!(!csrf_exempt("/api/settings/reset", Some("Bearer janus_abc")));
+        assert!(!csrf_exempt("/api/v1", Some("Bearer janus_abc")));
+        // Empty/blank bearer falls back to the session: CSRF applies.
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Bearer ")));
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Bearer    ")));
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Bearer")));
+        assert!(!csrf_exempt("/api/v1/logbook", Some("Basic abc")));
+        assert!(!csrf_exempt("/api/v1/logbook", None));
+    }
+
+    async fn memory_pool() -> Pool {
+        let pool = crate::db::test_pool().await;
+        pool
+    }
+
+    fn test_state(pool: Pool, internal_url: &str) -> AuthState {
+        AuthState::new(
+            pool,
+            AuthConfig {
+                mode: AuthMode::Janus,
+                issuer_url: "http://janus.test".into(),
+                internal_url: internal_url.into(),
+                client_id: "bandscope".into(),
+                client_secret: "x".into(),
+                public_url: "http://localhost:8080".into(),
+                cookie_secure: false,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn adoption_rewrites_local_author_only_on_adopted_rows() {
+        let pool = memory_pool().await;
+        sqlx::query(
+            "INSERT INTO clubs (id, slug, name, created_by_sub, created_at) \
+             VALUES (1, 'c1', 'C1', 'someone', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // (station, owner, author, club): adopted, adopted-but-other
+        // author, someone else's row, club row.
+        for (station, owner, author, club) in [
+            ("VE3ADOPT", "local", Some("local"), None),
+            ("VE3OTHER", "local", Some("other-sub"), None),
+            ("VE3THEIRS", "other-sub", Some("local"), None),
+            ("VE3CLUB", "local", Some("local"), Some(1i64)),
+            ("VE3NOAUTHOR", "local", None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO log_entries (heard_at, freq_hz, station, owner_sub, \
+                 author_sub, club_id) VALUES ('2026-12-19T00:00:00Z', 7074000, $1, $2, $3, $4)",
+            )
+            .bind(station)
+            .bind(owner)
+            .bind(author)
+            .bind(club)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(adopt_pre_janus_entries(&pool, "admin-sub").await.unwrap(), 3);
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT station, owner_sub, author_sub FROM log_entries ORDER BY station",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let by_station = |name: &str| rows.iter().find(|r| r.0 == name).unwrap();
+        // Adopted: owner and 'local' author both become the adopter,
+        // so shared/club views can show "Logged by".
+        assert_eq!(by_station("VE3ADOPT").1, "admin-sub");
+        assert_eq!(by_station("VE3ADOPT").2.as_deref(), Some("admin-sub"));
+        // A non-'local' author on an adopted row is preserved.
+        assert_eq!(by_station("VE3OTHER").1, "admin-sub");
+        assert_eq!(by_station("VE3OTHER").2.as_deref(), Some("other-sub"));
+        assert_eq!(by_station("VE3NOAUTHOR").2, None);
+        // Not adopted: untouched, even with author 'local'.
+        assert_eq!(by_station("VE3THEIRS").1, "other-sub");
+        assert_eq!(by_station("VE3THEIRS").2.as_deref(), Some("local"));
+        assert_eq!(by_station("VE3CLUB").1, "local");
+        assert_eq!(by_station("VE3CLUB").2.as_deref(), Some("local"));
+        // Second admin adopts nothing.
+        assert_eq!(adopt_pre_janus_entries(&pool, "admin-2").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn introspection_times_out_instead_of_hanging() {
+        assert_eq!(JANUS_HTTP_TIMEOUT, std::time::Duration::from_secs(5));
+        // Blackhole: accept the connection, never answer.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let mut state = test_state(memory_pool().await, &format!("http://{addr}"));
+        // Same client construction, test-scale timeout.
+        state.http = janus_http_client(std::time::Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        let result = state.introspect_api_key("janus_blackholed").await;
+        assert_eq!(result.unwrap_err(), StatusCode::BAD_GATEWAY);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "introspection hung for {:?}",
+            started.elapsed()
         );
     }
 
