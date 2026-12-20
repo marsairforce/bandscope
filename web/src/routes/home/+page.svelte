@@ -1,3 +1,5 @@
+<svelte:head><title>My home location · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	// My home location: personal data, editable by any
 	// personal-layer user (standalone: the local user). Without a

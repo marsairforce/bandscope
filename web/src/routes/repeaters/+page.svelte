@@ -1,3 +1,5 @@
+<svelte:head><title>Repeaters · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { auth, canUsePersonal, currentUser, ensureAuth, isAdmin, isJanus, isNoAccess } from '../../lib/auth.svelte';
 	import NoAccess from '../../lib/NoAccess.svelte';

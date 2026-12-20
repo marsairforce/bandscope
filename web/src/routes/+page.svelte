@@ -1,3 +1,5 @@
+<svelte:head><title>Spectrum Explorer · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import {

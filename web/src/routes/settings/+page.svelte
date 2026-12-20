@@ -1,3 +1,5 @@
+<svelte:head><title>Settings · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { auth, currentUser, ensureAuth, isAdmin, isJanus, isNoAccess } from '../../lib/auth.svelte';
 	import NoAccess from '../../lib/NoAccess.svelte';

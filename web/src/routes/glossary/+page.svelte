@@ -1,3 +1,5 @@
+<svelte:head><title>Glossary · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import {

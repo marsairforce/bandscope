@@ -1,3 +1,5 @@
+<svelte:head><title>Logbook API · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { auth, isJanus } from '../../lib/auth.svelte';
 

@@ -1,3 +1,5 @@
+<svelte:head><title>Station Logbook · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus, isNoAccess } from '../../lib/auth.svelte';
 	import NoAccess from '../../lib/NoAccess.svelte';

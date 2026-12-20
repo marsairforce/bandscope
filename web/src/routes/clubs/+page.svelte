@@ -1,3 +1,5 @@
+<svelte:head><title>Clubs · Bandscope</title></svelte:head>
+
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { auth, canEdit, canUsePersonal, currentUser, ensureAuth, isJanus, isNoAccess } from '../../lib/auth.svelte';
