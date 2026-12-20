@@ -311,7 +311,46 @@
 		});
 	}
 
+	// Side-panel sections, Janus profile style: hash deep-links,
+	// roving-tabindex keyboard nav, one panel visible at a time.
+	const sections = [
+		{ id: 'home', label: 'Home location' },
+		{ id: 'collections', label: 'Collections' },
+		{ id: 'notable', label: 'Notable frequencies' },
+		{ id: 'glossary', label: 'Glossary' },
+		{ id: 'repeaters', label: 'Repeaters' },
+		{ id: 'codes', label: 'Codes' },
+		{ id: 'links', label: 'External links' },
+		{ id: 'database', label: 'Database backend' }
+	] as const;
+	type SectionId = (typeof sections)[number]['id'];
+	let activeSection = $state<SectionId>('collections');
+
+	function sectionFromHash(): SectionId {
+		const h = location.hash.replace('#', '');
+		return sections.some((x) => x.id === h) ? (h as SectionId) : 'collections';
+	}
+	function selectSection(id: SectionId, focus = false) {
+		activeSection = id;
+		history.replaceState(null, '', `#${id}`);
+		if (focus) document.getElementById(`settings-tab-${id}`)?.focus();
+	}
+	function onSectionKeydown(e: KeyboardEvent, index: number) {
+		let next: number | null = null;
+		if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (index + 1) % sections.length;
+		else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft')
+			next = (index - 1 + sections.length) % sections.length;
+		else if (e.key === 'Home') next = 0;
+		else if (e.key === 'End') next = sections.length - 1;
+		if (next !== null) {
+			e.preventDefault();
+			selectSection(sections[next].id, true);
+		}
+	}
+
 	onMount(async () => {
+		activeSection = sectionFromHash();
+		addEventListener('hashchange', () => (activeSection = sectionFromHash()));
 		// Settings data is admin-only: anonymous and non-admin
 		// visitors get the login wall, not a pile of 401s.
 		await ensureAuth();
@@ -511,10 +550,20 @@
 	}
 </script>
 
-{#if auth.loaded && isJanus() && !isAdmin()}
-	<h1>Login required</h1>
-	<p class="muted">Settings are admin-only. Log in with an account holding the Bandscope admin role.</p>
-	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+{#if !auth.loaded}
+	<h1>Settings</h1>
+	<p class="muted">Loading…</p>
+{:else if isJanus() && !isAdmin()}
+	<h1>{currentUser() ? 'Admin role required' : 'Login required'}</h1>
+	<p class="muted">
+		Settings are admin-only.
+		{currentUser()
+			? 'Your account does not hold the Bandscope admin role.'
+			: 'Log in with an account holding the Bandscope admin role.'}
+	</p>
+	{#if !currentUser()}
+		<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>
+	{/if}
 {:else}
 
 <h1>Settings — data collections</h1>
@@ -527,7 +576,26 @@
 {#if error}<p class="error">{error}</p>{/if}
 {#if notice}<p class="notice">{notice}</p>{/if}
 
-<section class="panel">
+<div class="settings-layout">
+	<div class="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+		{#each sections as sec, i (sec.id)}
+			<button
+				id="settings-tab-{sec.id}"
+				role="tab"
+				aria-selected={activeSection === sec.id}
+				aria-controls="settings-panel-{sec.id}"
+				tabindex={activeSection === sec.id ? 0 : -1}
+				class:active={activeSection === sec.id}
+				onclick={() => selectSection(sec.id)}
+				onkeydown={(e) => onSectionKeydown(e, i)}
+			>
+				{sec.label}
+			</button>
+		{/each}
+	</div>
+	<div class="settings-content">
+
+<div class="panel" id="settings-panel-home" role="tabpanel" aria-labelledby="settings-tab-home" hidden={activeSection !== 'home'}>
 	<h2>Home location</h2>
 	<p class="muted small">
 		Where "local" is: distance, bearing, nearest-first sorting and the radius filter on the
@@ -568,9 +636,9 @@
 			{/if}
 		</div>
 	</form>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-collections" role="tabpanel" aria-labelledby="settings-tab-collections" hidden={activeSection !== 'collections'}>
 	<h2>Collections</h2>
 	<table>
 		<thead>
@@ -619,10 +687,10 @@
 		preparing a contribution. <strong>Reset</strong> is destructive: seed file only, overlay ignored.
 		To flatten an overlay into the seed file from the CLI: <span class="mono">bandscope apply-overlay</span>.
 	</p>
-</section>
+</div>
 
 {#if preview}
-	<section class="panel preview">
+	<section class="panel preview" hidden={activeSection !== 'collections'}>
 		<h2>Reload preview — {preview.collection}</h2>
 		<p>
 			{preview.diff.added.length} added, {preview.diff.updated.length} updated,
@@ -638,7 +706,7 @@
 	</section>
 {/if}
 
-<section class="panel">
+<div class="panel" id="settings-panel-notable" role="tabpanel" aria-labelledby="settings-tab-notable" hidden={activeSection !== 'notable'}>
 	<div class="head">
 		<h2>Notable frequencies</h2>
 		<button
@@ -731,9 +799,9 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-glossary" role="tabpanel" aria-labelledby="settings-tab-glossary" hidden={activeSection !== 'glossary'}>
 	<div class="head">
 		<h2>Glossary</h2>
 		<button
@@ -823,9 +891,9 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-repeaters" role="tabpanel" aria-labelledby="settings-tab-repeaters" hidden={activeSection !== 'repeaters'}>
 	<div class="head">
 		<h2>Repeaters</h2>
 		<button
@@ -934,9 +1002,9 @@
 		</tbody>
 	</table>
 	{#if repeaters.length === 0}<p class="muted small">No repeaters yet — import or fetch some, or add one above.</p>{/if}
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-codes" role="tabpanel" aria-labelledby="settings-tab-codes" hidden={activeSection !== 'codes'}>
 	<div class="head">
 		<h2>Codes</h2>
 		<button class="primary" disabled={busy} onclick={() => { editingCode = 'new'; codeForm = blankCodeForm(); }}>Add code</button>
@@ -1000,9 +1068,9 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
-<section class="panel">
+<div class="panel" id="settings-panel-links" role="tabpanel" aria-labelledby="settings-tab-links" hidden={activeSection !== 'links'}>
 	<div class="head">
 		<h2>External links</h2>
 		<button class="primary" disabled={busy} onclick={() => { editingReference = 'new'; referenceForm = blankReferenceForm(); }}>Add link</button>
@@ -1053,10 +1121,10 @@
 			{/each}
 		</tbody>
 	</table>
-</section>
+</div>
 
 
-<section class="panel">
+<div class="panel" id="settings-panel-database" role="tabpanel" aria-labelledby="settings-tab-database" hidden={activeSection !== 'database'}>
 	<h2>Database backend</h2>
 	<p class="muted small">
 		Move Bandscope's data to a different database — typically from the SQLite starting point to
@@ -1173,12 +1241,57 @@
 			{/each}
 		</ul>
 	{/if}
-</section>
+</div>
+
+	</div>
+</div>
 
 {/if}
 
 <style>
-	section {
+	.settings-layout {
+		display: grid;
+		grid-template-columns: 220px minmax(0, 1fr);
+		gap: 1.25rem;
+		align-items: start;
+	}
+	.settings-nav {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		position: sticky;
+		top: 1rem;
+	}
+	.settings-nav button {
+		text-align: left;
+	}
+	.settings-nav button.active {
+		background: var(--accent-dark);
+		border-color: var(--accent);
+		color: #a5f3fc;
+		font-weight: 600;
+	}
+	.settings-content {
+		min-width: 0;
+	}
+	.settings-content [hidden] {
+		display: none;
+	}
+	@media (max-width: 820px) {
+		.settings-layout {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.settings-nav {
+			flex-direction: row;
+			overflow-x: auto;
+			position: static;
+			padding-bottom: 0.25rem;
+		}
+		.settings-nav button {
+			white-space: nowrap;
+		}
+	}
+	.settings-content .panel {
 		margin-bottom: 1.25rem;
 	}
 	.head {

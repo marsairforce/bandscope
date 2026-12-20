@@ -516,3 +516,18 @@ exclusions, WIPE guard, gating matrix, maintenance); the real
 Postgres run is the operator's, as with Janus. Adding a table or
 column means extending the `TABLES` spec in `src/backend.rs` in
 the same commit — a spec test pins the exclusion list.
+
+## Settings side-panel sections
+
+**Pattern.** A settings page with many cards becomes a left
+side-panel nav (Janus profile style): one section visible at a
+time, hash deep-link per section (`/settings#database`), roving
+tabindex with arrow/Home/End keys, active state, sticky nav that
+collapses to a horizontal scroll row on narrow screens. Panels
+stay mounted (`hidden`), so in-progress form state survives
+section switches. Non-admins get a login/admin-required wall,
+never broken panels; auth loading shows a plain loading state.
+
+**Where used.** Janus profile page (origin); Bandscope Settings
+(home, collections, notable, glossary, repeaters, codes, links,
+database) 2026-12-19.

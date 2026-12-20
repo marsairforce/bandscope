@@ -3573,6 +3573,25 @@ mod tests {
         ] {
             assert!(page.contains("ensureAuth()"), "{name} waits for auth before fetching");
         }
+        // Settings side-panel nav (Janus profile pattern): every
+        // card is a hash-deep-linked section, and non-admins get
+        // the wall instead of panels.
+        let settings = include_str!("../web/src/routes/settings/+page.svelte");
+        for id in [
+            "home", "collections", "notable", "glossary", "repeaters", "codes", "links",
+            "database",
+        ] {
+            assert!(
+                settings.contains(&format!("id: '{id}'")),
+                "settings section {id} in side nav"
+            );
+            assert!(
+                settings.contains(&format!("settings-panel-{id}")),
+                "settings panel {id} present"
+            );
+        }
+        assert!(settings.contains("sectionFromHash()"), "hash deep-links select section");
+        assert!(settings.contains("Admin role required"), "non-admin wall, not broken panels");
     }
 
     #[test]
