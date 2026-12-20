@@ -25,25 +25,89 @@ export interface Me {
 export const auth = $state<{ me: Me | null; loaded: boolean }>({ me: null, loaded: false });
 
 let loadPromise: Promise<void> | null = null;
+let lastFetchAt = 0;
+let refreshPromise: Promise<void> | null = null;
+let recheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Minimum gap between focus/visibility re-checks. Focus and
+ * visibilitychange fire together when a tab returns, and alt-tab
+ * flapping must not turn into a /api/me hammer; the in-flight
+ * promise below coalesces the simultaneous pair, this throttles
+ * the rapid-fire case. Short enough that returning from logging
+ * out in Janus still drops this tab to logged-out promptly. */
+const RECHECK_THROTTLE_MS = 2000;
+
+async function fetchMe(): Promise<void> {
+	lastFetchAt = Date.now();
+	try {
+		const res = await fetch('/api/me');
+		// Only a successful answer replaces state: a transient
+		// network failure must not flash the UI to logged-out.
+		// (The initial load starts from null anyway.)
+		if (res.ok) auth.me = (await res.json()) as Me;
+	} catch {
+		// Keep whatever we had; see above.
+	}
+	auth.loaded = true;
+}
 
 export function loadMe(): Promise<void> {
 	// Cached: layout and pages may both await auth state; one
 	// /api/me request serves everyone, and pages can wait for it
 	// before deciding whether personal-layer fetches are allowed.
-	loadPromise ??= (async () => {
-		try {
-			const res = await fetch('/api/me');
-			auth.me = res.ok ? ((await res.json()) as Me) : null;
-		} catch {
-			auth.me = null;
-		}
-		auth.loaded = true;
-	})();
+	loadPromise ??= fetchMe();
 	return loadPromise;
 }
 
 /** Wait until auth state is known (mode + user, if any). */
 export const ensureAuth = loadMe;
+
+/** Re-check /api/me, bypassing the loadMe cache. This is how an
+ * open tab learns its local session is gone — e.g. Travis logs
+ * out of Janus, Janus back-channel-logs-out Bandscope (deleting
+ * the session server-side), and this tab must drop the user chip
+ * and gated UI instead of looking logged in until a reload.
+ * Replacing `auth.me` wholesale is what updates the chip/nav:
+ * they all derive from it reactively. No-ops unless Janus mode
+ * with a signed-in user (standalone/anonymous have nothing to
+ * lose), throttled, and never concurrent with itself. */
+export function refreshMe(): Promise<void> {
+	if (!auth.loaded || auth.me?.mode !== 'janus' || !auth.me.user) {
+		return Promise.resolve();
+	}
+	if (refreshPromise) return refreshPromise;
+	const sinceLast = Date.now() - lastFetchAt;
+	if (sinceLast < RECHECK_THROTTLE_MS) {
+		// Trailing edge: a focus inside the throttle window (load
+		// tab, immediately log out of Janus, come straight back)
+		// must not be dropped entirely — re-check once the window
+		// opens, if the tab is still here and still signed in.
+		recheckTimer ??= setTimeout(() => {
+			recheckTimer = null;
+			if (document.visibilityState === 'visible') void refreshMe();
+		}, RECHECK_THROTTLE_MS - sinceLast + 50);
+		return Promise.resolve();
+	}
+	refreshPromise = fetchMe().finally(() => {
+		refreshPromise = null;
+	});
+	return refreshPromise;
+}
+
+/** Wire refreshMe to the tab becoming visible/focused again.
+ * Returns a cleanup function (layout onMount). */
+export function installAuthRecheck(): () => void {
+	const onFocus = () => void refreshMe();
+	const onVisibility = () => {
+		if (document.visibilityState === 'visible') void refreshMe();
+	};
+	window.addEventListener('focus', onFocus);
+	document.addEventListener('visibilitychange', onVisibility);
+	return () => {
+		window.removeEventListener('focus', onFocus);
+		document.removeEventListener('visibilitychange', onVisibility);
+	};
+}
 
 export const isJanus = () => auth.me?.mode === 'janus';
 export const currentUser = () => auth.me?.user ?? null;

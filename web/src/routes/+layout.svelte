@@ -3,10 +3,25 @@
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { auth, currentUser, isAdmin, isJanus, isNoAccess, loadMe } from '../lib/auth.svelte';
+	import {
+		auth,
+		currentUser,
+		installAuthRecheck,
+		isAdmin,
+		isJanus,
+		isNoAccess,
+		loadMe
+	} from '../lib/auth.svelte';
 	import UserChip from '../lib/UserChip.svelte';
 
-	onMount(loadMe);
+	onMount(() => {
+		void loadMe();
+		// Back-channel logout deletes the local session while this
+		// tab sits open; re-checking /api/me on focus/visibility
+		// is what drops the chip + gated nav to logged-out when
+		// the user comes back to the tab.
+		return installAuthRecheck();
+	});
 
 	let { children }: { children: Snippet } = $props();
 

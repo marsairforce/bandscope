@@ -80,7 +80,9 @@ Two modes, chosen by `AUTH_MODE`:
 
 Register Bandscope in Janus (Admin → Applications): confidential
 client `bandscope`, redirect URI `{PUBLIC_URL}/auth/callback`,
-post-logout redirect `{PUBLIC_URL}/`, boilerplate roles
+post-logout redirect `{PUBLIC_URL}/`, back-channel logout URI
+`http://host.docker.internal:8082/auth/backchannel-logout`,
+boilerplate roles
 `login/read/edit/admin/api` ticked. Role mapping: `read` = personal
 logbook + personal-layer read, `edit` = reference-data edits,
 `admin` = Settings and the default home location, `api` = personal API keys
@@ -114,6 +116,26 @@ Pre-Janus logbook entries belong to the standalone `local` owner; the
 first `admin` login claims them automatically. Identity items in the
 user chip (Profile, API keys, Sessions) deep-link to Janus — Janus
 owns identity, Bandscope never duplicates the profile screen.
+
+Logging out of Janus logs you out of Bandscope too (OIDC
+back-channel logout): Janus POSTs a signed logout token
+server-to-server to the registered back-channel logout URI, and
+Bandscope deletes the local sessions minted from that Janus central
+session (the ID token's `sid`, stored on the session row at login).
+Note the URI's shape: it is **not** `{PUBLIC_URL}/...`, because the
+caller is the Janus container, not a browser — `localhost` inside
+that container is Janus itself. `host.docker.internal` reaches the
+host, where Bandscope's web container is published (port `8082`
+above is that published web port — use your `WEB_PORT` if it
+differs); nginx proxies `/auth/` to the api as it does the login
+callback. If a host firewall filters bridge→host traffic, allow
+Janus's bridge subnet (pinned `172.20.0.0/24`) to reach that port.
+An already-open Bandscope tab notices on its next focus/visibility
+change (it re-checks `/api/me`) and drops to logged-out. Sessions
+created before this feature (or against a Janus that sends no
+`sid`) have no central-session link: a sid logout token cannot find
+them, so they live until expiry or the next login — log in once
+after upgrading to link yours.
 
 ### Clubs (Janus mode)
 

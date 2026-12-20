@@ -6,6 +6,14 @@
 //! public-read, gates writes/settings behind roles, and partitions
 //! the station logbook per user (owner = Janus `sub`).
 //!
+//! Central logout propagates back here: the ID token's `sid`
+//! claim (Janus central session id) is stored on the local session
+//! row, and `POST /auth/backchannel-logout` accepts Janus's signed
+//! logout token (OIDC Back-Channel Logout) to delete the matching
+//! local sessions server-to-server. The signature is the
+//! authentication there — no cookie, no CSRF token (see the
+//! handler). Standalone mode has no central session: 404.
+//!
 //! Rust note for Travis: authorization lives in ONE middleware that
 //! classifies (method, path) -> Requirement and inserts a
 //! `CurrentUser` extension. Handlers keep taking `State<Pool>` (the Any pool, src/db.rs)
@@ -689,6 +697,28 @@ async fn discovery(state: &AuthState, force: bool) -> anyhow::Result<Discovery> 
     Ok(disc)
 }
 
+/// Verify a Janus-signed token against the cached JWKS, refetching
+/// discovery/JWKS exactly once when the `kid` is unknown (key
+/// rotation) — and only then, so forged tokens cannot make us
+/// hammer Janus. The error's bool is "discovery itself failed"
+/// (Janus unreachable: the token was never judged) versus "token
+/// invalid", because callers answer those differently. Discovery
+/// rides `JANUS_INTERNAL_URL` like every server-to-server call.
+async fn verify_with_jwks_refetch<T>(
+    state: &AuthState,
+    verify: impl Fn(&serde_json::Value) -> anyhow::Result<T>,
+) -> Result<T, (bool, anyhow::Error)> {
+    let disc = discovery(state, false).await.map_err(|e| (true, e))?;
+    match verify(&disc.jwks) {
+        Ok(v) => Ok(v),
+        Err(first) if first.to_string() == "unknown kid" => {
+            let fresh = discovery(state, true).await.map_err(|e| (true, e))?;
+            verify(&fresh.jwks).map_err(|_| (false, first))
+        }
+        Err(e) => Err((false, e)),
+    }
+}
+
 // iss/aud/exp/nonce already verified in verify_id_token; kept in
 // the struct so the claim shape is documented in one place.
 #[derive(Debug, Deserialize)]
@@ -700,6 +730,12 @@ struct Claims {
     exp: i64,
     #[serde(default)]
     nonce: Option<String>,
+    /// Janus central session id, stored on the local session so a
+    /// back-channel logout token can find it again. Optional: an
+    /// older Janus sends no `sid`, and those sessions simply have
+    /// no central-session link (sub-only logout still reaches them).
+    #[serde(default)]
+    sid: Option<String>,
     #[serde(default)]
     preferred_username: Option<String>,
     #[serde(default)]
@@ -712,16 +748,15 @@ struct Claims {
     roles: Vec<String>,
 }
 
-/// Verify an EdDSA ID token against a JWKS document. Pure function:
-/// the test suite signs with a throwaway keypair and checks every
-/// rejection path (bad signature, aud, exp, nonce, alg confusion).
-pub fn verify_id_token(
+/// Verify an EdDSA JWT's signature against a JWKS document and
+/// return its claims, unchecked beyond the signature. Shared by
+/// ID tokens and back-channel logout tokens — the claim rules
+/// differ, the cryptography must not. An unknown `kid` is reported
+/// with that exact phrase so callers can refetch JWKS once (key
+/// rotation) instead of refetching on every forged token.
+fn verify_signed_claims(
     token: &str,
     jwks: &serde_json::Value,
-    issuer: &str,
-    audience: &str,
-    nonce: &str,
-    at: i64,
 ) -> anyhow::Result<serde_json::Value> {
     let parts: Vec<&str> = token.split('.').collect();
     anyhow::ensure!(parts.len() == 3, "malformed JWT");
@@ -750,15 +785,133 @@ pub fn verify_id_token(
     )?;
     let claims: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1])?)?;
+    Ok(claims)
+}
+
+fn check_iss_aud_exp(
+    claims: &serde_json::Value,
+    issuer: &str,
+    audience: &str,
+    at: i64,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         claims["iss"].as_str().map(|s| s.trim_end_matches('/')) == Some(issuer),
         "issuer mismatch"
     );
     anyhow::ensure!(claims["aud"].as_str() == Some(audience), "audience mismatch");
     anyhow::ensure!(claims["exp"].as_i64().unwrap_or(0) > at, "token expired");
+    Ok(())
+}
+
+/// Verify an EdDSA ID token against a JWKS document. Pure function:
+/// the test suite signs with a throwaway keypair and checks every
+/// rejection path (bad signature, aud, exp, nonce, alg confusion).
+pub fn verify_id_token(
+    token: &str,
+    jwks: &serde_json::Value,
+    issuer: &str,
+    audience: &str,
+    nonce: &str,
+    at: i64,
+) -> anyhow::Result<serde_json::Value> {
+    let claims = verify_signed_claims(token, jwks)?;
+    check_iss_aud_exp(&claims, issuer, audience, at)?;
     anyhow::ensure!(claims["nonce"].as_str() == Some(nonce), "nonce mismatch");
     anyhow::ensure!(claims["sub"].as_str().is_some_and(|s| !s.is_empty()), "no subject");
     Ok(claims)
+}
+
+/// The one event a back-channel logout token must carry
+/// (OIDC Back-Channel Logout 1.0 §2.4).
+pub const BACKCHANNEL_LOGOUT_EVENT: &str =
+    "http://schemas.openid.net/event/backchannel-logout";
+
+/// What a verified logout token asks us to delete: a central
+/// session (`sid`), a whole user (`sub`), or both. At least one
+/// is always present — verification enforces it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogoutRequest {
+    pub sid: Option<String>,
+    pub sub: Option<String>,
+}
+
+/// Verify a back-channel logout token against a JWKS document.
+/// Pure, like `verify_id_token`. Beyond signature/iss/aud/exp, the
+/// spec's receiver rules (§2.6): the `events` claim must contain
+/// the back-channel-logout event, `sid` and/or `sub` must be
+/// present (non-empty strings when present), and a `nonce` claim
+/// must NOT be present — that last one is what stops an ID token
+/// being replayed here as a logout token.
+pub fn verify_logout_token(
+    token: &str,
+    jwks: &serde_json::Value,
+    issuer: &str,
+    audience: &str,
+    at: i64,
+) -> anyhow::Result<LogoutRequest> {
+    let claims = verify_signed_claims(token, jwks)?;
+    check_iss_aud_exp(&claims, issuer, audience, at)?;
+    anyhow::ensure!(
+        claims.get("nonce").is_none(),
+        "logout token must not carry a nonce"
+    );
+    anyhow::ensure!(
+        claims["events"]
+            .as_object()
+            .is_some_and(|events| events.contains_key(BACKCHANNEL_LOGOUT_EVENT)),
+        "missing backchannel-logout event"
+    );
+    let claim = |name: &str| -> anyhow::Result<Option<String>> {
+        match claims.get(name) {
+            None => Ok(None),
+            Some(v) => v
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| Some(s.to_string()))
+                .ok_or_else(|| anyhow::anyhow!("{name} is not a non-empty string")),
+        }
+    };
+    let sid = claim("sid")?;
+    let sub = claim("sub")?;
+    anyhow::ensure!(sid.is_some() || sub.is_some(), "logout token has neither sid nor sub");
+    Ok(LogoutRequest { sid, sub })
+}
+
+/// Delete the local sessions a verified logout token names.
+/// `sid` present: exactly the sessions minted from that central
+/// session (and, when `sub` is also present, only that user's —
+/// a sid must never delete another user's row). `sub` only: every
+/// session that user holds here, including pre-`sid` rows whose
+/// `janus_sid` is NULL. Zero rows deleted is success: the session
+/// may already be gone, and logout is idempotent.
+async fn delete_sessions_for_logout(
+    pool: &Pool,
+    request: &LogoutRequest,
+) -> sqlx::Result<u64> {
+    let result = match (&request.sid, &request.sub) {
+        (Some(sid), Some(sub)) => {
+            sqlx::query("DELETE FROM sessions WHERE janus_sid = $1 AND sub = $2")
+                .bind(sid)
+                .bind(sub)
+                .execute(pool)
+                .await?
+        }
+        (Some(sid), None) => {
+            sqlx::query("DELETE FROM sessions WHERE janus_sid = $1")
+                .bind(sid)
+                .execute(pool)
+                .await?
+        }
+        (None, Some(sub)) => {
+            sqlx::query("DELETE FROM sessions WHERE sub = $1")
+                .bind(sub)
+                .execute(pool)
+                .await?
+        }
+        // verify_logout_token rejects this; unreachable in practice.
+        (None, None) => return Ok(0),
+    };
+    Ok(result.rows_affected())
 }
 
 fn html_error(message: &str) -> Response {
@@ -888,30 +1041,22 @@ async fn callback(
     let Some(id_token) = token_json["id_token"].as_str() else {
         return html_error("Token response had no id_token.");
     };
-    // Verify; on unknown kid refetch JWKS once (key rotation).
-    let claims = match verify_id_token(
-        id_token,
-        &disc.jwks,
-        &state.config.issuer_url,
-        &state.config.client_id,
-        &nonce,
-        now(),
-    ) {
+    // Verify against the cached JWKS; on unknown kid refetch once
+    // (key rotation). See verify_with_jwks_refetch.
+    let claims = match verify_with_jwks_refetch(&state, |jwks| {
+        verify_id_token(
+            id_token,
+            jwks,
+            &state.config.issuer_url,
+            &state.config.client_id,
+            &nonce,
+            now(),
+        )
+    })
+    .await
+    {
         Ok(c) => c,
-        Err(first) => match discovery(&state, true).await {
-            Ok(fresh) => match verify_id_token(
-                id_token,
-                &fresh.jwks,
-                &state.config.issuer_url,
-                &state.config.client_id,
-                &nonce,
-                now(),
-            ) {
-                Ok(c) => c,
-                Err(_) => return html_error(&format!("ID token rejected: {first}")),
-            },
-            Err(_) => return html_error(&format!("ID token rejected: {first}")),
-        },
+        Err((_, e)) => return html_error(&format!("ID token rejected: {e}")),
     };
     let claims: Claims = match serde_json::from_value(claims) {
         Ok(c) => c,
@@ -960,9 +1105,13 @@ async fn callback(
     }
     let session_token = random_token();
     let csrf_token = random_token();
+    // Record the Janus central session id (`sid`) when Janus sent
+    // one, so a later back-channel logout token can delete exactly
+    // this session. Missing/empty sid (older Janus) stores NULL.
+    let janus_sid = claims.sid.clone().filter(|s| !s.is_empty());
     if let Err(e) = sqlx::query(
-        "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, last_seen_at) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, \
+         last_seen_at, janus_sid) VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(hash_token(&session_token))
     .bind(&claims.sub)
@@ -970,6 +1119,7 @@ async fn callback(
     .bind(t)
     .bind(t + SESSION_TTL_SECS)
     .bind(t)
+    .bind(&janus_sid)
     .execute(&state.pool)
     .await
     {
@@ -1053,6 +1203,128 @@ async fn logout(State(state): State<AuthState>, headers: HeaderMap) -> Response 
     resp
 }
 
+/// Percent-decode one `application/x-www-form-urlencoded` value
+/// (`+` is a space in this encoding). None on a malformed escape
+/// or non-UTF-8 result — the caller answers 400 either way.
+fn form_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hex = s.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 2;
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Pull `logout_token` out of a form-encoded body. Parsed by hand
+/// (not axum's Form extractor) so a missing/garbled field is our
+/// documented 400, not an extractor 422.
+fn logout_token_from_form(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    text.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (form_decode(key)? == "logout_token")
+            .then(|| form_decode(value))
+            .flatten()
+            .filter(|v| !v.is_empty())
+    })
+}
+
+fn backchannel_response(status: StatusCode, error: Option<&str>) -> Response {
+    // Spec §2.8: every response carries Cache-Control: no-store.
+    let body = match error {
+        Some(e) => serde_json::json!({ "error": e }),
+        None => serde_json::json!({ "ok": true }),
+    };
+    let mut resp = (status, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    resp
+}
+
+/// `POST /auth/backchannel-logout` — OIDC Back-Channel Logout
+/// receiver. Janus calls this server-to-server when a central
+/// session ends, POSTing `logout_token=<signed JWT>` form-encoded
+/// to the URI registered for Bandscope in Janus. The token's
+/// signature is the authentication: no session cookie is (or could
+/// be) presented, and CSRF does not apply — the middleware only
+/// CSRF-checks `/api/` writes, and `classify` marks `/auth/` public
+/// precisely so this handler can do its own verification. That is
+/// safe because nothing here trusts the caller: an unsigned or
+/// wrongly-signed token deletes nothing and earns a 400.
+///
+/// Answers: 200 (sessions deleted, or none matched — idempotent),
+/// 400 invalid token, 502 Janus unreachable for JWKS / DB failure
+/// (the token was never judged; Janus may retry), 404 standalone.
+async fn backchannel_logout(
+    State(state): State<AuthState>,
+    body: axum::body::Bytes,
+) -> Response {
+    if state.config.mode == AuthMode::Standalone {
+        // No Janus, no central session, nothing to log out of.
+        return backchannel_response(StatusCode::NOT_FOUND, Some("not found"));
+    }
+    let Some(token) = logout_token_from_form(&body) else {
+        return backchannel_response(
+            StatusCode::BAD_REQUEST,
+            Some("missing logout_token"),
+        );
+    };
+    let request = match verify_with_jwks_refetch(&state, |jwks| {
+        verify_logout_token(
+            &token,
+            jwks,
+            &state.config.issuer_url,
+            &state.config.client_id,
+            now(),
+        )
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err((true, e)) => {
+            eprintln!("auth: backchannel logout: cannot reach Janus for JWKS: {e}");
+            return backchannel_response(
+                StatusCode::BAD_GATEWAY,
+                Some("cannot verify logout token"),
+            );
+        }
+        Err((false, e)) => {
+            eprintln!("auth: backchannel logout token rejected: {e}");
+            return backchannel_response(
+                StatusCode::BAD_REQUEST,
+                Some("invalid logout token"),
+            );
+        }
+    };
+    match delete_sessions_for_logout(&state.pool, &request).await {
+        Ok(deleted) => {
+            println!(
+                "auth: backchannel logout (sid={}, sub={}) deleted {deleted} local session(s)",
+                request.sid.as_deref().unwrap_or("-"),
+                request.sub.as_deref().unwrap_or("-"),
+            );
+            backchannel_response(StatusCode::OK, None)
+        }
+        Err(e) => {
+            eprintln!("auth: backchannel logout session delete failed: {e}");
+            backchannel_response(
+                StatusCode::BAD_GATEWAY,
+                Some("could not delete sessions"),
+            )
+        }
+    }
+}
+
 async fn me(
     State(state): State<AuthState>,
     req: Request,
@@ -1084,6 +1356,7 @@ pub fn auth_routes() -> Router<AuthState> {
         .route("/auth/login", get(login))
         .route("/auth/callback", get(callback))
         .route("/auth/logout", post(logout))
+        .route("/auth/backchannel-logout", post(backchannel_logout))
         .route("/api/me", get(me))
 }
 
@@ -1138,6 +1411,13 @@ mod tests {
         // Handler-enforced (bearer or session); see logbook_api.rs.
         assert_eq!(classify(&g, "/api/v1/logbook", None), Requirement::Public);
         assert_eq!(classify(&p, "/api/v1/logbook", None), Requirement::Public);
+        // Back-channel logout: public to the middleware, the
+        // handler verifies the logout token's signature itself
+        // (no cookie/CSRF — Janus calls server-to-server).
+        assert_eq!(
+            classify(&p, "/auth/backchannel-logout", None),
+            Requirement::Public
+        );
     }
 
     #[test]
@@ -1373,5 +1653,240 @@ mod tests {
         // Unknown kid.
         let token2 = sign(&key, "k2", claims);
         assert!(verify_id_token(&token2, &jwks, "https://janus.example", "bandscope", "n1", 1000).is_err());
+    }
+
+    fn jwks_for(key: &SigningKey) -> serde_json::Value {
+        serde_json::json!({"keys": [{
+            "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA",
+            "x": URL_SAFE_NO_PAD.encode(key.verifying_key().to_bytes()),
+        }]})
+    }
+
+    fn logout_claims() -> serde_json::Value {
+        serde_json::json!({
+            "iss": "http://janus.test", "aud": "bandscope",
+            "iat": 1000, "exp": 2000, "jti": "j1",
+            "events": { BACKCHANNEL_LOGOUT_EVENT: {} },
+            "sid": "sid-1", "sub": "alice",
+        })
+    }
+
+    #[test]
+    fn logout_token_verification() {
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+        let jwks = jwks_for(&key);
+        let verify = |token: &str| {
+            verify_logout_token(token, &jwks, "http://janus.test", "bandscope", 1500)
+        };
+        // Valid: sid + sub, and each alone.
+        let token = sign(&key, "k1", logout_claims());
+        assert_eq!(
+            verify(&token).unwrap(),
+            LogoutRequest { sid: Some("sid-1".into()), sub: Some("alice".into()) }
+        );
+        let mut sid_only = logout_claims();
+        sid_only.as_object_mut().unwrap().remove("sub");
+        assert_eq!(verify(&sign(&key, "k1", sid_only)).unwrap().sub, None);
+        let mut sub_only = logout_claims();
+        sub_only.as_object_mut().unwrap().remove("sid");
+        assert_eq!(verify(&sign(&key, "k1", sub_only)).unwrap().sid, None);
+
+        // Bad signature (different key, same kid).
+        let other = SigningKey::from_bytes(&[10u8; 32]);
+        assert!(verify(&sign(&other, "k1", logout_claims())).is_err());
+        // Wrong audience / issuer / expired.
+        let mut c = logout_claims();
+        c["aud"] = "otherapp".into();
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+        let mut c = logout_claims();
+        c["iss"] = "http://evil.test".into();
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+        assert!(verify_logout_token(&token, &jwks, "http://janus.test", "bandscope", 3000).is_err());
+        // Missing/wrong events claim.
+        let mut c = logout_claims();
+        c.as_object_mut().unwrap().remove("events");
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+        let mut c = logout_claims();
+        c["events"] = serde_json::json!({ "http://example.com/other-event": {} });
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+        // A nonce means this is (a replayed) ID token, not a logout token.
+        let mut c = logout_claims();
+        c["nonce"] = "n1".into();
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+        // Neither sid nor sub; empty sid.
+        let mut c = logout_claims();
+        c.as_object_mut().unwrap().remove("sid");
+        c.as_object_mut().unwrap().remove("sub");
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+        let mut c = logout_claims();
+        c["sid"] = "".into();
+        assert!(verify(&sign(&key, "k1", c)).is_err());
+    }
+
+    async fn seed_session(pool: &Pool, label: &str, sub: &str, janus_sid: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO app_users (sub, username, first_seen_at, last_login_at) \
+             VALUES ($1, $2, 1, 1) ON CONFLICT(sub) DO NOTHING",
+        )
+        .bind(sub)
+        .bind(sub)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, sub, csrf_hash, created_at, expires_at, \
+             last_seen_at, janus_sid) VALUES ($1, $2, 'c', 1, 4102444800, 1, $3)",
+        )
+        .bind(label)
+        .bind(sub)
+        .bind(janus_sid)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn remaining_sessions(pool: &Pool) -> Vec<String> {
+        sqlx::query_scalar("SELECT token_hash FROM sessions ORDER BY token_hash")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// AuthState with discovery/JWKS pre-cached, so the handler
+    /// verifies against the throwaway key without a mock Janus.
+    async fn backchannel_state(pool: Pool, key: &SigningKey) -> AuthState {
+        let state = test_state(pool, "http://janus.test");
+        *state.discovery.write().await = Some(Discovery {
+            issuer: "http://janus.test".into(),
+            authorization_endpoint: "http://janus.test/authorize".into(),
+            token_endpoint: "http://janus.test/token".into(),
+            jwks_uri: "http://janus.test/jwks".into(),
+            end_session_endpoint: None,
+            jwks: jwks_for(key),
+        });
+        state
+    }
+
+    /// POST through the real router + auth middleware, no cookies
+    /// and no CSRF header — exactly how Janus calls it.
+    async fn post_backchannel(
+        state: AuthState,
+        body: String,
+    ) -> (StatusCode, Option<String>) {
+        use tower::ServiceExt;
+        let app = Router::new()
+            .merge(auth_routes().with_state(state.clone()))
+            .layer(axum::middleware::from_fn_with_state(state, auth_middleware));
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/auth/backchannel-logout")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let cache = resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        (resp.status(), cache)
+    }
+
+    fn live_logout_token(key: &SigningKey, mut claims: serde_json::Value) -> String {
+        claims["exp"] = (now() + 3600).into();
+        claims["iat"] = now().into();
+        sign(key, "k1", claims)
+    }
+
+    #[tokio::test]
+    async fn backchannel_logout_deletes_only_matching_sessions() {
+        let pool = memory_pool().await;
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+        // Alice: two local sessions from central sid-1, one from
+        // sid-2, one pre-sid (NULL). Bob: a row with the same sid
+        // string (isolation: sub must also match) and his own sid.
+        seed_session(&pool, "alice-sid1-a", "alice", Some("sid-1")).await;
+        seed_session(&pool, "alice-sid1-b", "alice", Some("sid-1")).await;
+        seed_session(&pool, "alice-sid2", "alice", Some("sid-2")).await;
+        seed_session(&pool, "alice-nosid", "alice", None).await;
+        seed_session(&pool, "bob-sid1", "bob", Some("sid-1")).await;
+        seed_session(&pool, "bob-sid9", "bob", Some("sid-9")).await;
+
+        // Invalid tokens first: 400, nothing deleted. (Bad aud,
+        // bad events, bad signature, nonce — the pure test covers
+        // the full matrix; here they must not delete via HTTP.)
+        let state = backchannel_state(pool.clone(), &key).await;
+        let mut bad_aud = logout_claims();
+        bad_aud["aud"] = "otherapp".into();
+        let mut bad_events = logout_claims();
+        bad_events["events"] = serde_json::json!({});
+        let mut with_nonce = logout_claims();
+        with_nonce["nonce"] = "n1".into();
+        let other_key = SigningKey::from_bytes(&[10u8; 32]);
+        for token in [
+            live_logout_token(&key, bad_aud),
+            live_logout_token(&key, bad_events),
+            live_logout_token(&key, with_nonce),
+            live_logout_token(&other_key, logout_claims()),
+            "not-a-jwt".to_string(),
+        ] {
+            let (status, cache) =
+                post_backchannel(state.clone(), format!("logout_token={}", pct(&token))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "token {token}");
+            assert_eq!(cache.as_deref(), Some("no-store"));
+        }
+        let (status, _) = post_backchannel(state.clone(), "other=1".into()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "missing logout_token");
+        assert_eq!(remaining_sessions(&pool).await.len(), 6, "nothing deleted yet");
+
+        // Valid sid+sub: only Alice's sid-1 sessions go.
+        let token = live_logout_token(&key, logout_claims());
+        let (status, cache) =
+            post_backchannel(state.clone(), format!("logout_token={}", pct(&token))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(
+            remaining_sessions(&pool).await,
+            ["alice-nosid", "alice-sid2", "bob-sid1", "bob-sid9"]
+        );
+
+        // Idempotent: the same token again, and an unknown sid,
+        // are still 200.
+        let (status, _) =
+            post_backchannel(state.clone(), format!("logout_token={}", pct(&token))).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut unknown = logout_claims();
+        unknown["sid"] = "sid-never-seen".into();
+        let token = live_logout_token(&key, unknown);
+        let (status, _) =
+            post_backchannel(state.clone(), format!("logout_token={}", pct(&token))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(remaining_sessions(&pool).await.len(), 4);
+
+        // Sub-only: every remaining Alice session (incl. NULL sid),
+        // Bob untouched.
+        let mut sub_only = logout_claims();
+        sub_only.as_object_mut().unwrap().remove("sid");
+        let token = live_logout_token(&key, sub_only);
+        let (status, _) =
+            post_backchannel(state.clone(), format!("logout_token={}", pct(&token))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(remaining_sessions(&pool).await, ["bob-sid1", "bob-sid9"]);
+    }
+
+    #[tokio::test]
+    async fn backchannel_logout_standalone_is_404() {
+        let pool = memory_pool().await;
+        seed_session(&pool, "local-ish", "alice", Some("sid-1")).await;
+        let mut config = test_state(pool.clone(), "http://janus.test").config.as_ref().clone();
+        config.mode = AuthMode::Standalone;
+        let state = AuthState::new(pool.clone(), config);
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+        let token = live_logout_token(&key, logout_claims());
+        let (status, cache) =
+            post_backchannel(state, format!("logout_token={}", pct(&token))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(cache.as_deref(), Some("no-store"));
+        assert_eq!(remaining_sessions(&pool).await, ["local-ish"]);
     }
 }
