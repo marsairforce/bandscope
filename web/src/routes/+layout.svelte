@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { auth, currentUser, isAdmin, isJanus, loadMe } from '../lib/auth.svelte';
+	import { auth, currentUser, isAdmin, isJanus, isNoAccess, loadMe } from '../lib/auth.svelte';
 	import UserChip from '../lib/UserChip.svelte';
 
 	onMount(loadMe);
@@ -47,13 +47,21 @@
 			<a href={item.href} class:active={isActive(item.href)}>{item.label}</a>
 		{/each}
 	</nav>
-	{#if !isJanus() || currentUser()}
+	{#if !isJanus() || (currentUser() && !isNoAccess())}
 		<a class="btn primary" href="/logbook?new=1">Log Signal</a>
 	{/if}
 	<UserChip />
 </header>
 
 <main>
+	{#if isNoAccess()}
+		<p class="no-access-banner" role="status">
+			Signed in as <strong>{currentUser()?.username}</strong> — you have not been granted access
+			to Bandscope yet. The public reference pages work; your logbook, clubs, repeaters, home
+			location and settings open once an administrator grants your account a Bandscope role in
+			{#if auth.me?.issuer_url}<a href={auth.me.issuer_url}>Janus</a>{:else}Janus{/if}.
+		</p>
+	{/if}
 	{@render children()}
 </main>
 
@@ -108,6 +116,14 @@
 	nav a.active {
 		color: var(--text);
 		border-bottom-color: var(--accent);
+	}
+
+	.no-access-banner {
+		border: 1px solid var(--accent-dark);
+		background: var(--panel);
+		border-radius: 10px;
+		padding: 0.7rem 1rem;
+		margin: 0 0 1.25rem;
 	}
 
 	main {

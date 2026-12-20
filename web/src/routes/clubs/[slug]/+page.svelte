@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus, isNoAccess } from '../../../lib/auth.svelte';
+	import NoAccess from '../../../lib/NoAccess.svelte';
 	import {
 		addClubMember,
 		decideJoinRequest,
@@ -145,6 +146,8 @@
 {#if auth.loaded && !isJanus()}
 	<h1>Clubs</h1>
 	<p class="muted">Clubs require Janus mode; standalone Bandscope is single-user.</p>
+{:else if isNoAccess()}
+	<NoAccess feature="this club and its logbook" />
 {:else if auth.loaded && !me}
 	<h1>Login required</h1>
 	<p class="muted">Log in with Janus to see this club.</p>

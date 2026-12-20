@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus, isNoAccess } from '../../lib/auth.svelte';
+	import NoAccess from '../../lib/NoAccess.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
@@ -163,7 +164,9 @@
 	}
 </script>
 
-{#if auth.loaded && isJanus() && !currentUser()}
+{#if isNoAccess()}
+	<NoAccess feature="your station logbook (and club or shared logbooks)" />
+{:else if auth.loaded && isJanus() && !currentUser()}
 	<h1>Login required</h1>
 	<p class="muted">Your station logbook is personal — log in with Janus to see and edit your own log.</p>
 	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>

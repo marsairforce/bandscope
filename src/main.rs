@@ -3868,6 +3868,93 @@ mod tests {
         assert!(api.contains("/api/me/home"), "personal home API wired");
     }
 
+    /// No-access UX: a Janus user authenticated but granted no
+    /// Bandscope role (or only `api`) is not anonymous and not an
+    /// error — /api/me says has_access=false with their identity,
+    /// public reference reads still work, personal/settings/clubs/
+    /// logbook answer 403 with the plain-language reason, and the
+    /// frontend renders the dedicated NoAccess state on every
+    /// gated page instead of empty pages or 401 banners.
+    #[tokio::test]
+    async fn no_access_user_me_public_reads_and_gated_403s() {
+        let (app, pool) = auth_test_app(auth::AuthMode::Janus).await;
+        let nobody = add_session(&pool, "nobody-sub", &[]).await;
+        let api_only = add_session(&pool, "api-sub", &["api"]).await;
+        let reader = add_session(&pool, "reader-sub", &["login", "read"]).await;
+
+        for session in [&nobody, &api_only] {
+            let (status, body) = call(&app, "GET", "/api/me", Some(session), false, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(me["app_name"], "Bandscope", "{body}");
+            assert_eq!(me["has_access"], false, "{body}");
+            assert!(me["user"]["username"].is_string(), "{body}");
+            // Public reference reads still work.
+            for uri in ["/api/allocations", "/api/glossary", "/api/modes"] {
+                assert_eq!(call(&app, "GET", uri, Some(session), false, None).await.0,
+                           StatusCode::OK, "{uri}");
+            }
+            // Personal / settings / clubs / logbook: clear 403.
+            for uri in ["/api/log", "/api/repeaters", "/api/me/home",
+                        "/api/clubs", "/api/notifications", "/api/settings/collections"] {
+                let (status, body) = call(&app, "GET", uri, Some(session), false, None).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {body}");
+                assert!(body.contains("You have not been granted access to this application yet"),
+                        "{uri} {body}");
+            }
+        }
+        let (_, body) = call(&app, "GET", "/api/me", Some(&api_only), false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(me["roles"], serde_json::json!(["api"]), "{body}");
+
+        // Granted and anonymous are distinct from no-access.
+        let (_, body) = call(&app, "GET", "/api/me", Some(&reader), false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(me["has_access"], true, "{body}");
+        assert_eq!(me["roles"], serde_json::json!(["login", "read"]), "{body}");
+        let (_, body) = call(&app, "GET", "/api/me", None, false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(me["has_access"], false, "{body}");
+        assert!(me["user"].is_null(), "{body}");
+
+        // Standalone's implicit local user always has access.
+        let (app, _pool) = auth_test_app(auth::AuthMode::Standalone).await;
+        let (_, body) = call(&app, "GET", "/api/me", None, false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(me["has_access"], true, "{body}");
+    }
+
+    #[test]
+    fn no_access_state_wired_into_every_gated_page() {
+        let panel = include_str!("../web/src/lib/NoAccess.svelte");
+        for needle in [
+            "You have not been granted access to this application yet",
+            "administrator must grant",
+            "Open Janus",
+            "Log out / switch user",
+            "public reference still works",
+        ] {
+            assert!(panel.contains(needle), "NoAccess panel: {needle}");
+        }
+        for (name, page) in [
+            ("logbook", include_str!("../web/src/routes/logbook/+page.svelte")),
+            ("repeaters", include_str!("../web/src/routes/repeaters/+page.svelte")),
+            ("clubs", include_str!("../web/src/routes/clubs/+page.svelte")),
+            ("club", include_str!("../web/src/routes/clubs/[slug]/+page.svelte")),
+            ("home", include_str!("../web/src/routes/home/+page.svelte")),
+            ("settings", include_str!("../web/src/routes/settings/+page.svelte")),
+        ] {
+            assert!(page.contains("isNoAccess()") && page.contains("<NoAccess"),
+                    "{name} shows the no-access state");
+        }
+        let layout = include_str!("../web/src/routes/+layout.svelte");
+        assert!(layout.contains("no-access-banner"), "layout banner on public pages");
+        let chip = include_str!("../web/src/lib/UserChip.svelte");
+        assert!(chip.contains("no Bandscope access granted yet"), "chip explains, identity kept");
+        let auth_ts = include_str!("../web/src/lib/auth.svelte.ts");
+        assert!(auth_ts.contains("has_access"), "frontend reads backend has_access");
+    }
+
     #[test]
     fn nginx_proxies_every_backend_route_prefix() {
         let main = include_str!("main.rs");

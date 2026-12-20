@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { auth, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, currentUser, ensureAuth, isAdmin, isJanus, isNoAccess } from '../../lib/auth.svelte';
+	import NoAccess from '../../lib/NoAccess.svelte';
 	import { onMount } from 'svelte';
 	import HomeLocationForm from '../../lib/HomeLocationForm.svelte';
 	import {
@@ -553,6 +554,8 @@
 {#if !auth.loaded}
 	<h1>Settings</h1>
 	<p class="muted">Loading…</p>
+{:else if isNoAccess()}
+	<NoAccess feature="settings (which additionally need the Bandscope admin role)" />
 {:else if isJanus() && !isAdmin()}
 	<h1>{currentUser() ? 'Admin role required' : 'Login required'}</h1>
 	<p class="muted">

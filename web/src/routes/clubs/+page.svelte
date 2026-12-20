@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { auth, canEdit, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../lib/auth.svelte';
+	import { auth, canEdit, canUsePersonal, currentUser, ensureAuth, isJanus, isNoAccess } from '../../lib/auth.svelte';
+	import NoAccess from '../../lib/NoAccess.svelte';
 	import { createClub, fetchClubs, type ClubSummary } from '../../lib/api';
 
 	let clubs = $state<ClubSummary[]>([]);
@@ -59,6 +60,8 @@
 		people with a shared club logbook, and standalone Bandscope is a single local user. Your
 		personal logbook works exactly as before.
 	</p>
+{:else if isNoAccess()}
+	<NoAccess feature="clubs and club logbooks" />
 {:else if auth.loaded && !currentUser()}
 	<h1>Login required</h1>
 	<p class="muted">Clubs are for logged-in members — log in with Janus to browse and join.</p>

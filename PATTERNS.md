@@ -567,3 +567,23 @@ Settings → Default home location, repeater distances + guide solar
 + regions pin from the viewer's effective home. Supersedes the
 "admin = Settings/home" line in the Janus-indoctrination entry
 above.
+
+## No-access state: authenticated but not granted
+
+**Pattern.** Signing in and being granted an app are different
+states, and the UI must not conflate either with anonymous. A Janus
+user with no app role (or only `api`) gets a dedicated state —
+"You have not been granted access to this application yet", app
+name, their username, "an administrator must grant access in
+Janus", Janus-home link, log out / switch user — on every gated
+page (personal, settings, clubs, logbook), plus a banner on public
+pages, which keep working. Never an empty personal page, never a
+401 banner, never "log in" (they already did). The backend owns the
+verdict: `/api/me` exposes `has_access` + `roles` so the frontend
+never re-derives it from the role vocabulary, and gated 403s carry
+the same plain-language reason. The user chip keeps showing
+identity; its menu swaps personal links for the explanation.
+
+**Where used.** Bandscope `feat/no-access` 2026-12-19:
+`CurrentUser::has_access`, `lib/NoAccess.svelte`, layout banner.
+Periodic Lab (and every later fleet app) should copy this shape.

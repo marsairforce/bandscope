@@ -1,4 +1,4 @@
-import { canUsePersonal, ensureAuth } from './auth.svelte';
+import { canUsePersonal, ensureAuth, isNoAccess } from './auth.svelte';
 
 export type Lane = 'amateur' | 'broadcast' | 'aviation_marine' | 'time_space' | 'utility';
 
@@ -379,6 +379,11 @@ async function getJson<T>(url: string): Promise<T> {
  * backend is up and correctly refusing — never claim it is down. */
 export function loadErrorMessage(e: unknown): string {
 	if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+		// Signed in but not granted Bandscope yet is not a login
+		// problem: say so instead of sending them to sign in again.
+		if (isNoAccess()) {
+			return 'You have not been granted access to this application yet — an administrator must grant your account a Bandscope role in Janus. The public reference pages still work.';
+		}
 		return 'That data needs a login — sign in with Janus to see it.';
 	}
 	const detail = e instanceof Error ? e.message : String(e);

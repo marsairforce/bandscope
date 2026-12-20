@@ -153,6 +153,14 @@ impl CurrentUser {
     pub fn can_use_personal(&self) -> bool {
         self.has(&["login", "read", "viewer", "edit", "editor", "admin"])
     }
+    /// "Has access to this application" for /api/me: an
+    /// authenticated Janus user without any personal-layer role
+    /// (no roles at all, or only `api`) has signed in but not been
+    /// granted Bandscope yet — the UI shows a dedicated no-access
+    /// state for them instead of empty personal pages / 403s.
+    pub fn has_access(&self) -> bool {
+        self.can_use_personal()
+    }
     /// API-key scopes (Phase C): the `api` role gates the key
     /// itself; read vs write rides on the ordinary app roles.
     pub fn can_read_via_api(&self) -> bool {
@@ -566,6 +574,10 @@ pub async fn auth_middleware(
     if let Err(status) = authorize(requirement, user.as_ref()) {
         let msg = if status == StatusCode::UNAUTHORIZED {
             "login required"
+        } else if user.as_ref().is_some_and(|u| !u.has_access()) {
+            // Signed in, but no Bandscope role granted yet: say
+            // so plainly instead of a bare "insufficient role".
+            "You have not been granted access to this application yet"
         } else {
             "insufficient role"
         };
@@ -1046,13 +1058,23 @@ async fn me(
     req: Request,
 ) -> Json<serde_json::Value> {
     let user = req.extensions().get::<CurrentUser>().cloned();
+    // has_access/roles are spelled out at the top level so the UI
+    // never has to re-derive "signed in but not granted yet" from
+    // the role vocabulary: standalone's implicit local user always
+    // has access, anonymous Janus visitors never do, and a Janus
+    // user needs a personal-layer role (see CurrentUser::has_access).
+    let has_access = user.as_ref().is_some_and(|u| u.has_access());
+    let roles = user.as_ref().map(|u| u.roles.clone()).unwrap_or_default();
     Json(serde_json::json!({
+        "app_name": "Bandscope",
         "mode": if state.config.mode == AuthMode::Janus { "janus" } else { "standalone" },
         "issuer_url": if state.config.mode == AuthMode::Janus {
             serde_json::Value::String(state.config.issuer_url.clone())
         } else {
             serde_json::Value::Null
         },
+        "has_access": has_access,
+        "roles": roles,
         "user": user,
     }))
 }
