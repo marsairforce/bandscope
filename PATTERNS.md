@@ -587,3 +587,50 @@ identity; its menu swaps personal links for the explanation.
 **Where used.** Bandscope `feat/no-access` 2026-12-19:
 `CurrentUser::has_access`, `lib/NoAccess.svelte`, layout banner.
 Periodic Lab (and every later fleet app) should copy this shape.
+
+## 2026-12-19 — Back-channel logout receiver (central logout reaches the app)
+
+**Pattern.** Logging out of Janus must log you out of the app too,
+even though the app session is a local cookie session that would
+otherwise survive. Shape: Janus puts the central session id in the
+ID token (`sid` claim); the app stores it on its local session row
+(`sessions.janus_sid`, nullable — pre-feature sessions and an older
+Janus without `sid` store NULL); on central logout Janus POSTs a
+signed logout token (OIDC Back-Channel Logout: EdDSA, `events`
+claim naming the backchannel-logout event, `sid`/`sub`, no `nonce`)
+form-encoded to the app's registered `backchannel_logout_uri`. The
+receiver verifies signature against the cached JWKS (refetch once on
+unknown `kid` only — forged tokens must not make the app hammer
+Janus), iss/aud/exp, the events claim, sid-and/or-sub present,
+nonce absent (that check is what stops an ID token being replayed
+as a logout token), then deletes: sid+sub → that user's sessions
+from that central session; sid only → that central session's; sub
+only → all the user's (the only path that reaches NULL-`janus_sid`
+rows). 200 even when nothing matched (idempotent), 400 invalid,
+`Cache-Control: no-store` on every response, 404 standalone. The
+signature is the authentication: no cookie, no CSRF (the route is
+`/auth/`, outside the `/api/` CSRF rule, and middleware-public so
+the handler verifies itself). Deleting the session is not enough
+for an open tab, which would still *look* logged in: the frontend
+re-checks `/api/me` on window focus / visibilitychange→visible
+(throttled + in-flight-deduped, Janus-mode-with-user only, a failed
+fetch never flashes the UI to logged-out), and replacing the
+reactive auth state drops chip/nav/gated UI.
+
+**Where used.** Bandscope `feat/backchannel-logout`
+(`POST /auth/backchannel-logout`, migration 017 both dialects,
+`verify_logout_token` sharing `verify_signed_claims` with ID-token
+verification, `refreshMe`/`installAuthRecheck` in
+`web/src/lib/auth.svelte.ts`). Janus sender side built in parallel.
+
+**Divergence / registration gotcha.** The registered URI is
+server-to-server, so it is not the public URL: from inside the
+Janus container `localhost` is Janus itself. Register
+`http://host.docker.internal:8082/auth/backchannel-logout` — host
+gateway name + Bandscope's published web port (nginx proxies
+`/auth/` to the api) — and allow Janus's bridge subnet through any
+host firewall to that port. This mirrors `JANUS_INTERNAL_URL` in
+the opposite direction: every container-to-container-via-host hop
+needs the gateway name, never localhost. Sessions stay excluded
+from the backend-wizard copy spec (ephemeral), `janus_sid` and all:
+after a backend migration everyone logs in again and re-links.

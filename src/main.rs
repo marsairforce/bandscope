@@ -3986,5 +3986,40 @@ mod tests {
                 "nginx.conf does not proxy /{prefix}/ (route prefix from code)"
             );
         }
+        // Back-channel logout rides the same /auth/ proxy: Janus
+        // POSTs server-to-server to the web origin, nginx must
+        // forward it to the api like the login callback.
+        assert!(
+            auth.contains(".route(\"/auth/backchannel-logout\""),
+            "backchannel-logout route exists"
+        );
+        assert!(prefixes.contains("auth"), "auth prefix discovered from routes");
+    }
+
+    #[test]
+    fn frontend_rechecks_auth_on_focus_and_visibility() {
+        // After a Janus back-channel logout deletes the local
+        // session, an already-open tab must notice without a
+        // reload: auth state re-checks /api/me when the tab is
+        // focused / becomes visible (throttled, deduped), and the
+        // layout installs those listeners. The chip/nav derive
+        // from auth.me, so replacing it drops gated UI.
+        let auth_ts = include_str!("../web/src/lib/auth.svelte.ts");
+        for needle in [
+            "export function refreshMe",
+            "installAuthRecheck",
+            "addEventListener('focus'",
+            "addEventListener('visibilitychange'",
+            "visibilityState === 'visible'",
+            "RECHECK_THROTTLE_MS",
+            "fetch('/api/me')",
+        ] {
+            assert!(auth_ts.contains(needle), "auth.svelte.ts missing {needle}");
+        }
+        let layout = include_str!("../web/src/routes/+layout.svelte");
+        assert!(
+            layout.contains("installAuthRecheck()"),
+            "layout installs the auth re-check listeners"
+        );
     }
 }
