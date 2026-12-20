@@ -6,6 +6,7 @@
 	// this application in Janus. Public reference pages still work;
 	// personal features wait for the grant. Shown instead of empty
 	// personal pages or confusing 401/403 banners.
+	import { onMount } from 'svelte';
 	import { auth, currentUser, logout } from './auth.svelte';
 
 	let { feature = '' }: { feature?: string } = $props();
@@ -14,9 +15,33 @@
 	const appName = $derived(auth.me?.app_name || 'Bandscope');
 	const issuer = $derived(auth.me?.issuer_url ?? '');
 	const username = $derived(user?.username || user?.display_name || '');
+
+	// "Back to Bandscope": when the person arrived here from
+	// another Bandscope page, browser-back returns them to that
+	// page; otherwise (for example straight from the Janus login
+	// round-trip) the link falls through to the Bandscope home /
+	// public reference at `/`.
+	let canGoBack = $state(false);
+	onMount(() => {
+		try {
+			const referrer = new URL(document.referrer);
+			canGoBack =
+				referrer.origin === window.location.origin &&
+				referrer.pathname !== window.location.pathname;
+		} catch {
+			canGoBack = false;
+		}
+	});
+	function goBack(event: MouseEvent) {
+		if (canGoBack) {
+			event.preventDefault();
+			window.history.back();
+		}
+	}
 </script>
 
 <section class="panel no-access" role="status">
+	<p class="back"><a href="/" onclick={goBack}>← Back to {appName}</a></p>
 	<h1>You have not been granted access to this application yet</h1>
 	<p>
 		You're signed in to Janus as <strong>{username}</strong>{#if user?.display_name && user.display_name !== username}
@@ -43,7 +68,6 @@
 		{#if issuer}
 			<a class="btn primary" href={issuer}>Open Janus</a>
 		{/if}
-		<a class="btn" href="/">Browse the public reference</a>
 		<button type="button" onclick={logout}>Log out / switch user</button>
 	</div>
 	<p class="muted small">
@@ -55,6 +79,9 @@
 <style>
 	.no-access {
 		max-width: 46rem;
+	}
+	.back {
+		margin: 0 0 0.75rem;
 	}
 	.actions {
 		display: flex;
