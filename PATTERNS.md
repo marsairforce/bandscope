@@ -511,6 +511,18 @@ errors with scrubbed detail, typed WIPE, sequence reset via
 `.env`. New here: `:memory:` SQLite migrates on the real pool
 (the throwaway migration pool would migrate a vanishing
 database); test pools are unique temp files for the same reason.
+Audit fixes (2026-12-19): the source is read fully into memory
+BEFORE the target is connected/inspected/wiped (a source-read
+failure after a confirmed wipe must not destroy the target, let
+alone an aliased only copy — regression-tested); the
+target-is-current guard compares normalized identity (default
+port, host case/localhost spellings, blank schema = public,
+canonicalized SQLite path), never display strings; `search_path`
+is always pinned (blank schema = `public`, no `, public`
+fallthrough — Postgres's `"$user",public` default could land
+tables in a user-named schema inspect/wipe never look in); the
+non-empty row count is schema-qualified and its error propagates
+instead of reading as 0.
 SQLite→SQLite copy is integration-tested (all durable tables,
 exclusions, WIPE guard, gating matrix, maintenance); the real
 Postgres run is the operator's, as with Janus. Adding a table or

@@ -483,10 +483,13 @@ inside a shared Postgres database (e.g. `app_dev`), also set
 `BANDSCOPE_DB_SCHEMA=bandscope`. Compose deliberately has **no**
 Postgres service — you point Bandscope at your own server (from
 inside the container, a Postgres on the host is
-`host.docker.internal`). Least privilege is enough: the app user
-needs CONNECT on the database and ownership of its schema; the
-schema is created if missing, and Bandscope only ever touches
-tables inside it.
+`host.docker.internal`). Least privilege: have a Postgres admin
+pre-create the schema owned by the app user
+(`CREATE SCHEMA bandscope AUTHORIZATION bandscope;`) — then the
+app user needs only CONNECT on the database plus ownership of its
+schema, nothing more, and Bandscope only ever touches tables
+inside it. (A missing schema is created for you only when the app
+user also has CREATE on the database.)
 
 **Moving backends** is the Settings **Database backend** wizard
 (admin-only in Janus mode; the standalone local user can run it):

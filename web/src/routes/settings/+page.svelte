@@ -1171,10 +1171,13 @@
 			</label>
 			<p class="muted small wide">
 				From inside Docker, <span class="mono">host.docker.internal</span> reaches PostgreSQL
-				running on the host. The database and user must already exist; the schema is created by
-				Migrate if missing, and Bandscope only ever touches tables inside it — safe in a shared
-				database like <span class="mono">app_dev</span> (least privilege: the app user needs
-				CONNECT on the database and ownership of its schema, nothing more).
+				running on the host. The database and user must already exist. Least privilege: have a
+				Postgres admin pre-create the schema owned by the app user
+				(<span class="mono">CREATE SCHEMA bandscope AUTHORIZATION bandscope;</span>) — then the
+				app user needs only CONNECT on the database plus ownership of its schema, nothing
+				more, and Bandscope only ever touches tables inside it, safe in a shared database
+				like <span class="mono">app_dev</span>. (If the schema is missing, Migrate can create
+				it only when the app user also has CREATE on the database.)
 			</p>
 		{:else}
 			<label class="wide">

@@ -322,8 +322,9 @@ pub struct Target {
     pub username: String,
     /// Postgres schema Bandscope should live in inside
     /// `database` (shared-database deployments: e.g. database
-    /// `app_dev`, schema `bandscope`). Empty = default
-    /// search_path (public). Always empty for SQLite.
+    /// `app_dev`, schema `bandscope`). Empty = `public`
+    /// (pinned as search_path, never Postgres's `"$user",public`
+    /// default). Always empty for SQLite.
     pub schema: String,
 }
 
@@ -346,6 +347,78 @@ impl Target {
     /// the other schemas are somebody else's data.
     pub fn effective_schema(&self) -> &str {
         if self.schema.is_empty() { "public" } else { &self.schema }
+    }
+}
+
+/// Is `target` the same database (and schema) as `current`?
+///
+/// Compared on normalized identity, never on the display string:
+/// display spellings differ for the same database — an omitted
+/// `:5432`, host case, `localhost` vs `127.0.0.1`, a blank schema
+/// vs explicit `public`, a SQLite path spelled through `.`/`..`
+/// or a symlinked directory. A guard that misses those lets a
+/// wipe destroy the only copy, so normalization errs toward
+/// "same": the username is ignored (same database+schema under
+/// another login is still the same data).
+fn same_database(current: &Target, target: &Target) -> bool {
+    if current.backend != target.backend {
+        return false;
+    }
+    match current.backend {
+        Backend::Postgres => {
+            fn norm_host(h: &str) -> String {
+                let h = h.trim().trim_end_matches('.').to_ascii_lowercase();
+                match h.as_str() {
+                    "127.0.0.1" | "::1" | "[::1]" => "localhost".to_string(),
+                    _ => h,
+                }
+            }
+            fn norm_port(p: u16) -> u16 {
+                if p == 0 { 5432 } else { p }
+            }
+            norm_host(&current.host) == norm_host(&target.host)
+                && norm_port(current.port) == norm_port(target.port)
+                && current.database == target.database
+                && current.effective_schema() == target.effective_schema()
+        }
+        Backend::Sqlite => {
+            fn norm_path(p: &str) -> std::path::PathBuf {
+                use std::path::{Component, Path, PathBuf};
+                let path = Path::new(p);
+                // Existing file (or symlinked parent) resolves
+                // through the filesystem; a not-yet-created
+                // target canonicalizes via its parent.
+                if let Ok(c) = std::fs::canonicalize(path) {
+                    return c;
+                }
+                if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+                    && let Ok(c) = std::fs::canonicalize(parent)
+                {
+                    return c.join(name);
+                }
+                // Lexical fallback: absolutize, fold `.`/`..`.
+                let abs = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    std::env::current_dir()
+                        .unwrap_or_else(|_| PathBuf::from("/"))
+                        .join(path)
+                };
+                let mut out = PathBuf::new();
+                for comp in abs.components() {
+                    match comp {
+                        Component::CurDir => {}
+                        Component::ParentDir => {
+                            out.pop();
+                        }
+                        c => out.push(c.as_os_str()),
+                    }
+                }
+                out
+            }
+            current.database == target.database
+                || norm_path(&current.database) == norm_path(&target.database)
+        }
     }
 }
 
@@ -1014,10 +1087,21 @@ async fn non_empty_reason(pool: &Pool, target: &Target) -> Result<Option<String>
     }
     for table in BANDSCOPE_TABLES.iter().filter(|t| **t != "_sqlx_migrations") {
         if tables.iter().any(|t| t == table) {
-            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            // Schema-qualified on Postgres (never resolved via
+            // search_path), and a count failure propagates: an
+            // error swallowed as 0 would wave a non-empty — or
+            // unreadable — target through as empty.
+            let sql = match target.backend {
+                Backend::Postgres => format!(
+                    "SELECT COUNT(*) FROM \"{}\".\"{table}\"",
+                    target.effective_schema()
+                ),
+                Backend::Sqlite => format!("SELECT COUNT(*) FROM \"{table}\""),
+            };
+            let count: i64 = sqlx::query_scalar(&sql)
                 .fetch_one(pool)
                 .await
-                .unwrap_or(0);
+                .with_context(|| format!("counting rows in target table {table}"))?;
             if count > 0 {
                 return Ok(Some(format!("target table {table} already has {count} row(s)")));
             }
@@ -1082,6 +1166,60 @@ enum Value {
     Real(Option<f64>),
 }
 
+/// Read the whole source into memory (household scale).
+///
+/// This MUST run before the target is connected to, inspected,
+/// wiped or schema-migrated: if the source read fails — or the
+/// target turns out to alias the source despite the guard — the
+/// only copy of the data is still intact on disk and in memory,
+/// never destroyed by a wipe that preceded the read.
+async fn read_source(source: &Pool) -> Result<Vec<(&'static TableSpec, Vec<Vec<Value>>)>, TargetError> {
+    let mut copied: Vec<(&TableSpec, Vec<Vec<Value>>)> = Vec::new();
+    for spec in TABLES {
+        let cols: Vec<&str> = spec.columns.iter().map(|(c, _)| *c).collect();
+        let sql = format!(
+            "SELECT {} FROM {} ORDER BY {}",
+            cols.join(", "),
+            spec.name,
+            spec.order_by
+        );
+        let rows = sqlx::query(&sql)
+            .fetch_all(source)
+            .await
+            .map_err(|e| {
+                TargetError::msg(format!("reading source table {} failed: {e}", spec.name))
+            })?;
+        let mut values = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut vals = Vec::with_capacity(spec.columns.len());
+            for (i, (_, kind)) in spec.columns.iter().enumerate() {
+                // `try_get` by index: the Any driver returns each
+                // column in its native type; our portable schema
+                // guarantees INTEGER/BIGINT, REAL/DOUBLE
+                // PRECISION or TEXT.
+                let value = match kind {
+                    Int => Value::Int(
+                        row.try_get::<Option<i64>, _>(i)
+                            .map_err(|e| TargetError::msg(e.to_string()))?,
+                    ),
+                    Text => Value::Text(
+                        row.try_get::<Option<String>, _>(i)
+                            .map_err(|e| TargetError::msg(e.to_string()))?,
+                    ),
+                    Real => Value::Real(
+                        row.try_get::<Option<f64>, _>(i)
+                            .map_err(|e| TargetError::msg(e.to_string()))?,
+                    ),
+                };
+                vals.push(value);
+            }
+            values.push(vals);
+        }
+        copied.push((spec, values));
+    }
+    Ok(copied)
+}
+
 /// Run the migration: schema on target, copy, verify counts.
 /// The caller owns maintenance mode (HTTP). Source is only read.
 pub async fn migrate(
@@ -1090,12 +1228,15 @@ pub async fn migrate(
     target: &Target,
     wipe: bool,
 ) -> Result<MigrationReport, TargetError> {
-    if current.display == target.display
-        && current.backend == target.backend
-        && current.schema == target.schema
-    {
+    if same_database(current, target) {
         return Err(TargetError::msg("target is the current database"));
     }
+    // Read the ENTIRE source into memory before connecting to,
+    // inspecting, wiping or schema-migrating the target. A
+    // source-read failure (or a same-database alias the guard
+    // could not see) must never find the target already wiped:
+    // until this returns, nothing destructive has happened.
+    let copied = read_source(source).await?;
     let pool = connect_target(target, true).await?;
 
     // Refuse / wipe before touching schema.
@@ -1152,52 +1293,6 @@ pub async fn migrate(
             return Err(err);
         }
     };
-
-    // Read the whole source first (household scale; and it means
-    // a source read failure happens before any target write).
-    let mut copied: Vec<(&TableSpec, Vec<Vec<Value>>)> = Vec::new();
-    for spec in TABLES {
-        let cols: Vec<&str> = spec.columns.iter().map(|(c, _)| *c).collect();
-        let sql = format!(
-            "SELECT {} FROM {} ORDER BY {}",
-            cols.join(", "),
-            spec.name,
-            spec.order_by
-        );
-        let rows = sqlx::query(&sql)
-            .fetch_all(source)
-            .await
-            .map_err(|e| {
-                TargetError::msg(format!("reading source table {} failed: {e}", spec.name))
-            })?;
-        let mut values = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let mut vals = Vec::with_capacity(spec.columns.len());
-            for (i, (_, kind)) in spec.columns.iter().enumerate() {
-                // `try_get` by index: the Any driver returns each
-                // column in its native type; our portable schema
-                // guarantees INTEGER/BIGINT, REAL/DOUBLE
-                // PRECISION or TEXT.
-                let value = match kind {
-                    Int => Value::Int(
-                        row.try_get::<Option<i64>, _>(i)
-                            .map_err(|e| TargetError::msg(e.to_string()))?,
-                    ),
-                    Text => Value::Text(
-                        row.try_get::<Option<String>, _>(i)
-                            .map_err(|e| TargetError::msg(e.to_string()))?,
-                    ),
-                    Real => Value::Real(
-                        row.try_get::<Option<f64>, _>(i)
-                            .map_err(|e| TargetError::msg(e.to_string()))?,
-                    ),
-                };
-                vals.push(value);
-            }
-            values.push(vals);
-        }
-        copied.push((spec, values));
-    }
 
     // Insert + verify inside one transaction on the target:
     // either the whole copy lands or none of it does.
@@ -1758,4 +1853,93 @@ mod tests {
         let err = migrate(&source, &current, &target, false).await.unwrap_err();
         assert!(err.message.contains("does not own"), "{}", err.message);
     }
+    #[test]
+    fn same_database_normalizes_aliases() {
+        // Omitted :5432, host case, localhost spelling and blank
+        // schema vs explicit public are all the same database.
+        let current =
+            target_from_url_schema("postgres://bandscope@LOCALHOST/app_dev", "").unwrap();
+        let target = target_from_form(
+            "postgres", "127.0.0.1", 5432, "app_dev", "someone_else", "p", "", "public",
+        )
+        .unwrap();
+        assert!(same_database(&current, &target));
+        // A different schema or database is a different target.
+        let other_schema = target_from_form(
+            "postgres", "localhost", 5432, "app_dev", "bandscope", "p", "", "bandscope",
+        )
+        .unwrap();
+        assert!(!same_database(&current, &other_schema));
+        let other_db = target_from_form(
+            "postgres", "localhost", 5432, "other_db", "bandscope", "p", "", "",
+        )
+        .unwrap();
+        assert!(!same_database(&current, &other_db));
+        // SQLite: the same file spelled through `./` is the same.
+        let (_url, sqlite_current) = temp_sqlite("alias");
+        let path = std::path::Path::new(&sqlite_current.database);
+        let alias = format!(
+            "{}/ ./{}",
+            path.parent().unwrap().display(),
+            path.file_name().unwrap().to_string_lossy()
+        )
+        .replace("/ ./", "/./");
+        let sqlite_target =
+            target_from_form("sqlite", "", 0, "", "", "", &alias, "").unwrap();
+        assert!(same_database(&sqlite_current, &sqlite_target));
+        let (_url2, sqlite_other) = temp_sqlite("alias-other");
+        assert!(!same_database(&sqlite_current, &sqlite_other));
+    }
+
+    #[tokio::test]
+    async fn source_read_failure_never_wipes_target() {
+        // Regression: migrate() used to wipe/refuse the target
+        // BEFORE reading the source, so a source-read failure
+        // after a confirmed wipe destroyed the target for
+        // nothing — and, if the target aliased the source, the
+        // only copy. The source is now read fully first.
+        let (empty_url, empty_current) = temp_sqlite("broken-source");
+        let empty = crate::db::connect_url(
+            &empty_url,
+            Backend::Sqlite,
+            false, // no migrations: every source table is missing
+            Duration::from_secs(5),
+            "",
+        )
+        .await
+        .unwrap();
+        let (_turl, target) = temp_sqlite("wipe-victim");
+        let pool = crate::db::connect_url(
+            &target.url,
+            Backend::Sqlite,
+            true,
+            Duration::from_secs(5),
+            "",
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO clubs (slug, name, created_by_sub, created_at) VALUES ('keep', 'Keep me', 'sub-1', 1)").execute(&pool).await.unwrap();
+        pool.close().await;
+
+        let err = migrate(&empty, &empty_current, &target, true).await.unwrap_err();
+        assert!(err.message.contains("reading source"), "{}", err.message);
+
+        // The wipe never happened: sentinel row still there.
+        let pool = crate::db::connect_url(
+            &target.url,
+            Backend::Sqlite,
+            false,
+            Duration::from_secs(5),
+            "",
+        )
+        .await
+        .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clubs WHERE slug = 'keep'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "target must survive a source-read failure");
+        pool.close().await;
+    }
+
 }
