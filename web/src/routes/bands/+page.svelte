@@ -179,7 +179,7 @@
 	<div class="receiver-grid">
 		{#each receivers as r (r.id)}
 			<article class="receiver">
-				<h3>{r.name} <span class="dot" style="background:#34d399"></span></h3>
+				<h3>{r.name} <span class="dot" style="background:var(--success)"></span></h3>
 				{#each r.ranges as range}
 					<p class="mono range">
 						<a href={rangeUrl(Math.max(range.freq_low_hz, 3), Math.min(range.freq_high_hz, 3e9))}>
@@ -205,10 +205,10 @@
 	.chips { display: inline-flex; gap: 0.3rem; flex-wrap: wrap; }
 	.mode-chip { color: var(--accent); }
 	.mode-chip:hover, .region-chip:hover { border-color: var(--accent); text-decoration: none; }
-	.region-chip { color: #a5f3fc; white-space: nowrap; }
+	.region-chip { color: var(--accent-soft-text); white-space: nowrap; }
 	.region-text { font-size: 0.8rem; margin-top: 0.25rem; }
 	.receiver-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
 	.receiver { border: 1px solid var(--border); border-radius: 10px; padding: 0.9rem 1rem; background: var(--panel-2); }
 	.receiver h3 { margin: 0 0 0.4rem; display: flex; justify-content: space-between; align-items: center; }
-	.range { color: #34d399; margin: 0.2rem 0; }
+	.range { color: var(--success); margin: 0.2rem 0; }
 </style>

@@ -5,6 +5,8 @@
 	import type { Snippet } from 'svelte';
 	import {
 		auth,
+		canUsePersonal,
+		csrfToken,
 		currentUser,
 		installAuthRecheck,
 		isAdmin,
@@ -12,9 +14,11 @@
 		isNoAccess,
 		loadMe
 	} from '../lib/auth.svelte';
+	import { applyTheme, asTheme, initTheme, theme, toggleTheme } from '../lib/theme.svelte';
 	import UserChip from '../lib/UserChip.svelte';
 
 	onMount(() => {
+		initTheme();
 		void loadMe();
 		// Back-channel logout deletes the local session while this
 		// tab sits open; re-checking /api/me on focus/visibility
@@ -50,6 +54,46 @@
 		})
 	);
 
+	// Server theme preference (Janus + granted user only): when
+	// /api/me reports a stored theme, it overrides the localStorage
+	// cache — on login, and if another tab/device changed it and a
+	// focus re-check (refreshMe) brings the new value. Tracking the
+	// last server value seen is what stops a stale /api/me from
+	// undoing a toggle the user just made in this tab. Standalone,
+	// anonymous and no-access viewers keep localStorage only.
+	let lastServerTheme: string | null | undefined = undefined;
+	$effect(() => {
+		const serverTheme = isJanus() && canUsePersonal() ? asTheme(auth.me?.theme) : null;
+		if (serverTheme === lastServerTheme) return;
+		lastServerTheme = serverTheme;
+		if (serverTheme && serverTheme !== theme.value) applyTheme(serverTheme);
+	});
+
+	async function onToggleTheme() {
+		const next = toggleTheme(); // applies + writes localStorage
+		// Persist per-user only where there is a user to persist
+		// for: Janus mode with a granted account. Everyone else
+		// (standalone, anonymous, no-access) is localStorage-only.
+		if (!isJanus() || !canUsePersonal()) return;
+		try {
+			const res = await fetch('/api/me/theme', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken() },
+				body: JSON.stringify({ theme: next })
+			});
+			if (res.ok && auth.me) {
+				// Keep /api/me state in step so the effect above
+				// does not treat our own write as a remote change.
+				lastServerTheme = next;
+				auth.me = { ...auth.me, theme: next };
+			}
+		} catch {
+			// Offline/failed persist: localStorage already holds
+			// the choice for this browser; the server value (if
+			// any) wins again on next login. Never block the toggle.
+		}
+	}
+
 	function isActive(href: string): boolean {
 		return href === '/' ? page.url.pathname === '/' : page.url.pathname.startsWith(href);
 	}
@@ -65,6 +109,14 @@
 	{#if !isJanus() || (currentUser() && !isNoAccess())}
 		<a class="btn primary" href="/logbook?new=1">Log Signal</a>
 	{/if}
+	<button
+		class="theme-toggle"
+		onclick={onToggleTheme}
+		aria-label="Toggle light/dark theme"
+		title={theme.value === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+	>
+		{theme.value === 'dark' ? '☀ Light' : '☾ Dark'}
+	</button>
 	<UserChip />
 </header>
 

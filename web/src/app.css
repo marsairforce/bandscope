@@ -1,14 +1,50 @@
-:root {
+/* Fleet theme (harmonized 2026-12-20): the dark neutrals are the
+   shared fleet values; --surface/--surface-2 are the shared names,
+   --panel/--panel-2 the Bandscope aliases existing components use.
+   The accent stays Bandscope cyan — per-app accent, shared
+   neutrals. "Theme", not "tokens" (Travis: a token is an API key).
+   Dark is the default; [data-theme='light'] (set by
+   lib/theme.svelte.ts, pre-paint script in app.html) overrides. */
+:root,
+[data-theme='dark'] {
+	color-scheme: dark;
 	--bg: #0b0f16;
-	--panel: #111826;
-	--panel-2: #0e1420;
+	--surface: #111826;
+	--panel: var(--surface);
+	--surface-2: #0e1420;
+	--panel-2: var(--surface-2);
 	--border: #1e293b;
 	--text: #e2e8f0;
 	--muted: #94a3b8;
 	--accent: #22d3ee;
 	--accent-dark: #164e63;
+	--accent-hover: #67e8f9;
+	--on-accent: #082f3a;
+	--accent-soft-text: #a5f3fc;
+	--success: #34d399;
+	--warn: #fbbf24;
 	--danger: #f87171;
 	--mono: ui-monospace, 'SF Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+[data-theme='light'] {
+	color-scheme: light;
+	--bg: #f5f7fa;
+	--surface: #ffffff;
+	--panel: var(--surface);
+	--surface-2: #eef1f5;
+	--panel-2: var(--surface-2);
+	--border: #d0d7de;
+	--text: #1f2328;
+	--muted: #59636e;
+	--accent: #0891b2;
+	--accent-dark: #cffafe;
+	--accent-hover: #0e7490;
+	--on-accent: #ffffff;
+	--accent-soft-text: #155e75;
+	--success: #1a7f37;
+	--warn: #9a6700;
+	--danger: #cf222e;
 }
 
 * {
@@ -80,12 +116,12 @@ button.primary,
 .btn.primary {
 	background: var(--accent);
 	border-color: var(--accent);
-	color: #082f3a;
+	color: var(--on-accent);
 	font-weight: 600;
 }
 
 button.primary:hover {
-	background: #67e8f9;
+	background: var(--accent-hover);
 }
 
 button.danger:hover {
@@ -96,7 +132,7 @@ button.danger:hover {
 button.active {
 	background: var(--accent-dark);
 	border-color: var(--accent);
-	color: #a5f3fc;
+	color: var(--accent-soft-text);
 }
 
 input,

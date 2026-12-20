@@ -3686,6 +3686,89 @@ mod tests {
     }
 
 
+    /// Per-user theme preference (fleet theme harmonization,
+    /// 2026-12-20): PUT /api/me/theme is Personal — any granted
+    /// user stores their own light/dark, /api/me reports it back
+    /// (null until set), other users are unaffected, anonymous is
+    /// 401 and no-access 403, junk values are 400. Standalone's
+    /// local user may store a 'local' row through the API (uniform
+    /// with /api/me/home) even though the standalone UI itself is
+    /// localStorage-only and never calls it.
+    #[tokio::test]
+    async fn per_user_theme_preference() {
+        let (app, pool) = auth_test_app(auth::AuthMode::Janus).await;
+        let reader = add_session(&pool, "reader-sub", &["login", "read"]).await;
+        let reader2 = add_session(&pool, "reader2-sub", &["login", "read"]).await;
+        let api_only = add_session(&pool, "api-sub", &["api"]).await;
+        let light = serde_json::json!({"theme": "light"});
+
+        // Unset: /api/me theme is null (frontend keeps localStorage).
+        let (status, body) = call(&app, "GET", "/api/me", Some(&reader), false, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(me["theme"].is_null(), "{body}");
+        // Anonymous /api/me: theme null too, never an error.
+        let (_, body) = call(&app, "GET", "/api/me", None, false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(me["theme"].is_null() && me["user"].is_null(), "{body}");
+
+        // Gating: anonymous 401, no-access (api-only) 403, CSRF applies.
+        assert_eq!(
+            call(&app, "PUT", "/api/me/theme", None, false, Some(light.clone())).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, "PUT", "/api/me/theme", Some(&api_only), true, Some(light.clone())).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(&app, "PUT", "/api/me/theme", Some(&reader), false, Some(light.clone())).await.0,
+            StatusCode::FORBIDDEN,
+            "no CSRF header"
+        );
+        // Junk vocabulary is refused, nothing stored.
+        let (status, body) = call(
+            &app, "PUT", "/api/me/theme", Some(&reader), true,
+            Some(serde_json::json!({"theme": "sepia"})),
+        ).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+        // Reader picks light; /api/me now reports it, reader2's
+        // preference is untouched (still null).
+        let (status, body) = call(&app, "PUT", "/api/me/theme", Some(&reader), true, Some(light)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("\"theme\":\"light\""), "{body}");
+        let (_, body) = call(&app, "GET", "/api/me", Some(&reader), false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(me["theme"], "light", "{body}");
+        let (_, body) = call(&app, "GET", "/api/me", Some(&reader2), false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(me["theme"].is_null(), "{body}");
+
+        // Toggling back upserts the same row.
+        let (status, _) = call(
+            &app, "PUT", "/api/me/theme", Some(&reader), true,
+            Some(serde_json::json!({"theme": "dark"})),
+        ).await;
+        assert_eq!(status, StatusCode::OK);
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_preferences WHERE user_sub = 'reader-sub'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(n, 1);
+
+        // Standalone: endpoint works for the implicit local user.
+        let (app, _pool) = auth_test_app(auth::AuthMode::Standalone).await;
+        let (status, body) = call(
+            &app, "PUT", "/api/me/theme", None, false,
+            Some(serde_json::json!({"theme": "light"})),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = call(&app, "GET", "/api/me", None, false, None).await;
+        let me: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(me["theme"], "light", "{body}");
+    }
+
+
     /// Backend wizard gating (Travis, 2026-12-19): Settings page,
     /// standalone can do it (single local user), Janus mode
     /// requires the app admin role — anonymous/read/edit denied.

@@ -26,7 +26,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -435,9 +435,11 @@ pub fn classify(method: &Method, path: &str, query: Option<&str>) -> Requirement
         return if write { Requirement::Editor } else { Requirement::Personal }
             .max_personal_for_log(path);
     }
-    if path == "/api/me/home" {
-        // Home is personal data keyed on the viewer's sub; any
-        // personal-layer role may read/write/clear their own.
+    if path == "/api/me/home" || path == "/api/me/theme" {
+        // Home and theme are personal data keyed on the viewer's
+        // sub; any personal-layer role may read/write their own.
+        // (Theme reads ride on the public /api/me; only the write
+        // is classified here, but Personal covers both verbs.)
         return Requirement::Personal;
     }
     if path == "/api/settings/home" {
@@ -1337,6 +1339,24 @@ async fn me(
     // user needs a personal-layer role (see CurrentUser::has_access).
     let has_access = user.as_ref().is_some_and(|u| u.has_access());
     let roles = user.as_ref().map(|u| u.roles.clone()).unwrap_or_default();
+    // Per-user theme preference (migration 018), null when never
+    // set — the frontend then keeps its localStorage choice. A
+    // stored preference must never break /api/me itself, so a DB
+    // error degrades to null rather than failing identity. The
+    // standalone 'local' row is reported too if one was ever
+    // written via the API, but the standalone UI ignores it:
+    // localStorage is authoritative there (see theme.svelte.ts).
+    let theme: Option<String> = match &user {
+        Some(u) => sqlx::query_scalar(
+            "SELECT theme FROM user_preferences WHERE user_sub = $1",
+        )
+        .bind(&u.sub)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
     Json(serde_json::json!({
         "app_name": "Bandscope",
         "mode": if state.config.mode == AuthMode::Janus { "janus" } else { "standalone" },
@@ -1347,8 +1367,54 @@ async fn me(
         },
         "has_access": has_access,
         "roles": roles,
+        "theme": theme,
         "user": user,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ThemeInput {
+    theme: String,
+}
+
+/// `PUT /api/me/theme` — store the viewer's theme preference
+/// (Personal requirement: Janus mode needs a personal-layer role,
+/// anonymous 401 / no-access 403 from the middleware, CSRF like
+/// every cookie-authenticated write). Standalone's implicit local
+/// user may write a 'local' row too — the API stays uniform with
+/// /api/me/home — but the standalone UI never calls this:
+/// localStorage only there, so a fresh clone needs no identity
+/// round-trip to remember a theme.
+async fn set_my_theme(
+    State(state): State<AuthState>,
+    axum::Extension(user): axum::Extension<CurrentUser>,
+    Json(input): Json<ThemeInput>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !matches!(input.theme.as_str(), "dark" | "light") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "theme must be 'dark' or 'light'" })),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO user_preferences (user_sub, theme, updated_at) \
+         VALUES ($1, $2, $3) \
+         ON CONFLICT(user_sub) DO UPDATE SET theme = excluded.theme, \
+           updated_at = excluded.updated_at",
+    )
+    .bind(&user.sub)
+    .bind(&input.theme)
+    .bind(now())
+    .execute(&state.pool)
+    .await
+    .map_err(|e| {
+        eprintln!("auth: theme preference write failed: {e}");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "could not store theme preference" })),
+        )
+    })?;
+    Ok(Json(serde_json::json!({ "theme": input.theme })))
 }
 
 pub fn auth_routes() -> Router<AuthState> {
@@ -1358,6 +1424,7 @@ pub fn auth_routes() -> Router<AuthState> {
         .route("/auth/logout", post(logout))
         .route("/auth/backchannel-logout", post(backchannel_logout))
         .route("/api/me", get(me))
+        .route("/api/me/theme", put(set_my_theme))
 }
 
 #[cfg(test)]
@@ -1394,6 +1461,10 @@ mod tests {
         assert_eq!(classify(&g, "/api/me/home", None), Requirement::Personal);
         assert_eq!(classify(&Method::PUT, "/api/me/home", None), Requirement::Personal);
         assert_eq!(classify(&Method::DELETE, "/api/me/home", None), Requirement::Personal);
+        // Theme preference write is personal, never editor/admin:
+        // any granted user picks their own light/dark.
+        assert_eq!(classify(&Method::PUT, "/api/me/theme", None), Requirement::Personal);
+        assert_eq!(classify(&g, "/api/me/theme", None), Requirement::Personal);
         // Default-home read is handler-gated (public-reference opt-in).
         assert_eq!(classify(&g, "/api/settings/home", None), Requirement::Public);
         assert_eq!(
