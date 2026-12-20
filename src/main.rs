@@ -3931,6 +3931,8 @@ mod tests {
             "You have not been granted access to this application yet",
             "administrator must grant",
             "Open Janus",
+            "Back to {appName}",
+            "window.history.back()",
             "Log out / switch user",
             "public reference still works",
         ] {
