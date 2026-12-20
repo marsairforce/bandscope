@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { auth, canUsePersonal, currentUser, ensureAuth, isAdmin, isJanus } from '../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isAdmin, isJanus, isNoAccess } from '../../lib/auth.svelte';
+	import NoAccess from '../../lib/NoAccess.svelte';
 	import { onMount } from 'svelte';
 	import {
 		clearMyHome,
@@ -176,7 +177,9 @@
 	}
 </script>
 
-{#if auth.loaded && isJanus() && !currentUser()}
+{#if isNoAccess()}
+	<NoAccess feature="the repeaters list and your home location" />
+{:else if auth.loaded && isJanus() && !currentUser()}
 	<h1>Login required</h1>
 	<p class="muted">Repeaters are part of the personal layer — log in with Janus to view them.</p>
 	<p><a class="btn primary" href="/auth/login">Log in with Janus</a></p>

@@ -4,8 +4,14 @@
 // never duplicated here — fleet pattern, see PATTERNS.md.
 
 export interface Me {
+	app_name?: string;
 	mode: 'standalone' | 'janus';
 	issuer_url: string | null;
+	/** Backend verdict: may this viewer use the personal layer?
+	 * False for anonymous Janus visitors AND for signed-in users
+	 * not granted a Bandscope role yet (the no-access state). */
+	has_access?: boolean;
+	roles?: string[];
 	user: {
 		sub: string;
 		username: string;
@@ -48,12 +54,24 @@ export const isAdmin = () =>
  * personal role — mirrors CurrentUser::can_use_personal in
  * src/auth.rs. Anonymous public pages must check this before
  * fetching personal data, or the 401 becomes a scary banner. */
-export const canUsePersonal = () =>
-	auth.me?.mode === 'standalone' ||
-	(auth.me?.user?.roles.some((r) =>
-		['login', 'read', 'viewer', 'edit', 'editor', 'admin'].includes(r)
-	) ??
-		false);
+export const canUsePersonal = () => {
+	if (auth.me?.mode === 'standalone') return true;
+	// Prefer the backend's has_access verdict; the role list is
+	// only a fallback for an older backend without the field.
+	if (typeof auth.me?.has_access === 'boolean') return auth.me.has_access;
+	return (
+		auth.me?.user?.roles.some((r) =>
+			['login', 'read', 'viewer', 'edit', 'editor', 'admin'].includes(r)
+		) ?? false
+	);
+};
+/** Signed in through Janus but not granted Bandscope yet: show
+ * the dedicated no-access state (lib/NoAccess.svelte), keep the
+ * public reference working, and never fire personal fetches that
+ * would 403. Distinct from anonymous (login wall) and from a
+ * granted user missing a higher role (e.g. non-admin Settings). */
+export const isNoAccess = () =>
+	auth.loaded && isJanus() && !!currentUser() && !canUsePersonal();
 export const canEdit = () =>
 	auth.me?.mode === 'standalone' ||
 	(auth.me?.user?.roles.some((r) => ['edit', 'editor', 'admin'].includes(r)) ?? false);

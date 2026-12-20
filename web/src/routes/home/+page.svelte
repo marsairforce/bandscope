@@ -3,7 +3,8 @@
 	// personal-layer user (standalone: the local user). Without a
 	// personal home, the instance default (Settings, admin-set)
 	// is inherited as the fallback.
-	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus } from '../../lib/auth.svelte';
+	import { auth, canUsePersonal, currentUser, ensureAuth, isJanus, isNoAccess } from '../../lib/auth.svelte';
+	import NoAccess from '../../lib/NoAccess.svelte';
 	import { onMount } from 'svelte';
 	import {
 		clearMyHome,
@@ -44,8 +45,10 @@
 {#if !auth.loaded}
 	<h1>My home location</h1>
 	<p class="muted">Loading…</p>
+{:else if isNoAccess()}
+	<NoAccess feature="your home location" />
 {:else if isJanus() && !canUsePersonal()}
-	<h1>{currentUser() ? 'Personal role required' : 'Login required'}</h1>
+	<h1>Login required</h1>
 	<p class="muted">
 		Your home location is personal — log in with Janus to set where "local" is for you.
 	</p>

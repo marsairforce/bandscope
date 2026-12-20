@@ -5,7 +5,7 @@
 	// Sessions) — Janus owns identity, Bandscope never duplicates
 	// the profile screen. See PATTERNS.md.
 	import { page } from '$app/state';
-	import { auth, currentUser, isJanus, logout } from './auth.svelte';
+	import { auth, currentUser, isJanus, isNoAccess, logout } from './auth.svelte';
 	import NotificationBell from './NotificationBell.svelte';
 
 	let menuOpen = $state(false);
@@ -64,15 +64,25 @@
 			</button>
 			{#if menuOpen}
 				<div class="user-dropdown" role="menu">
-					<a role="menuitem" href="/logbook">My logbook</a>
-					<a role="menuitem" href="/home">My home location</a>
-					<a role="menuitem" href="/clubs">My clubs</a>
-					<a role="menuitem" href="/api-docs">Logbook API</a>
+					{#if isNoAccess()}
+						<p class="menu-note">
+							Signed in as {user.username} — no Bandscope access granted yet. An administrator
+							must grant your account a role in Janus.
+						</p>
+						<a role="menuitem" href={issuer}>Open Janus</a>
+					{:else}
+						<a role="menuitem" href="/logbook">My logbook</a>
+						<a role="menuitem" href="/home">My home location</a>
+						<a role="menuitem" href="/clubs">My clubs</a>
+						<a role="menuitem" href="/api-docs">Logbook API</a>
+					{/if}
 					<a role="menuitem" href="{issuer}/profile">Profile</a>
 					<a role="menuitem" href="{issuer}/profile#api-keys">API keys</a>
 					<a role="menuitem" href="{issuer}/sessions">Sessions</a>
 					<div class="menu-divider" role="separator"></div>
-					<button role="menuitem" class="menu-logout" onclick={logout}>Log out</button>
+					<button role="menuitem" class="menu-logout" onclick={logout}>
+						{isNoAccess() ? 'Log out / switch user' : 'Log out'}
+					</button>
 				</div>
 			{/if}
 		</div>
@@ -163,6 +173,13 @@
 		background: var(--panel-2);
 		text-decoration: none;
 		outline: none;
+	}
+	.menu-note {
+		margin: 0;
+		padding: 0.45rem 0.7rem;
+		color: var(--muted);
+		font-size: 0.85rem;
+		max-width: 16rem;
 	}
 	.menu-divider {
 		border-top: 1px solid var(--border);
